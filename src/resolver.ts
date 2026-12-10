@@ -27,6 +27,32 @@ import type {
 
 const SOFT_RESOLVE_BUDGET_MS = 2100;
 const MAX_USENET_CHECKS = 3;
+// How long a prepare job that found nothing is remembered, so /resolve answers "no
+// sources" instead of handing off to /ether/job/prepare again in a loop.
+const PREPARE_MISS_TTL_SEC = 300;
+
+/**
+ * The parent Newznab category to fall back to when the configured categories return
+ * nothing. Indexers often file audiobooks under Audio (3000) or Audio/MP3 (3010) rather
+ * than Audio/Audiobook (3030), and ebooks under Books (7000) rather than its subcategories.
+ * Returns undefined when the configured list already includes the parent.
+ */
+export function broadSearchCategory(
+  kind: "books" | "audiobooks",
+  configured: string,
+): string | undefined {
+  const parent = kind === "audiobooks" ? "3000" : "7000";
+  const ids = configured.split(",").map((c) => c.trim()).filter(Boolean);
+  return ids.includes(parent) ? undefined : parent;
+}
+
+function searchIndexers(queries: string[], category: string): SourceCandidate[] {
+  const found: SourceCandidate[] = [];
+  for (const q of queries) {
+    found.push(...safeResolveSources({ kind: "indexer_search", query: q, category }));
+  }
+  return found;
+}
 
 interface UsenetCheckState {
   used: number;
@@ -277,6 +303,10 @@ export function resolveKindItem(
   const usenetState: UsenetCheckState = { used: 0, disabled: false };
   const cacheKey = preparedCacheKey(item, req.partIndex);
   const cached = loadPreparedSources<PlayableSource[]>(cacheKey);
+  if (Array.isArray(cached) && cached.length === 0) {
+    // A prepare job searched (including the broad category) and found nothing.
+    return { sources: [], ttlSec: 120 };
+  }
   if (cached && cached.length > 0) {
     let droppedAny = false;
     const alive: PlayableSource[] = [];
@@ -325,6 +355,11 @@ export function resolveKindItem(
   allCandidates = dedupeCandidates(allCandidates);
 
   if (allCandidates.length === 0) {
+    // Nothing in the configured categories. The broad-category search does not fit the
+    // /resolve deadline, so hand off to /ether/job/prepare, which runs it.
+    if (broadSearchCategory(meta.kind, category)) {
+      return { pending: true, retryInMs: 1000, job: "/ether/job/prepare", sources: [] };
+    }
     return { sources: [], ttlSec: 120 };
   }
 
@@ -440,17 +475,19 @@ export function runPrepareJob(
     const meta = extractTargetMeta(item);
     const category =
       meta.kind === "audiobooks" ? settings.audiobookCategories : settings.ebookCategories;
-    const found: SourceCandidate[] = [];
-    for (const q of buildSearchQueries(item)) {
-      found.push(...safeResolveSources({ kind: "indexer_search", query: q, category }));
+    const queries = buildSearchQueries(item);
+    const rank = (found: SourceCandidate[]) =>
+      dedupeCandidates(found)
+        .map((cand) => ({ cand, eval: scoreCandidate(item, cand, settings) }))
+        .filter((x) => !x.eval.rejected)
+        .sort((a, b) => b.eval.score - a.eval.score)
+        .slice(0, 8)
+        .map((x) => x.cand);
+    let scored = rank(searchIndexers(queries, category));
+    const broad = broadSearchCategory(meta.kind, category);
+    if (scored.length === 0 && broad) {
+      scored = rank(searchIndexers(queries, broad));
     }
-    const deduped = dedupeCandidates(found);
-    const scored = deduped
-      .map((cand) => ({ cand, eval: scoreCandidate(item, cand, settings) }))
-      .filter((x) => !x.eval.rejected)
-      .sort((a, b) => b.eval.score - a.eval.score)
-      .slice(0, 8)
-      .map((x) => x.cand);
     jobInput = { item, partIndex, candidates: scored };
   }
 
@@ -482,7 +519,11 @@ export function runPrepareJob(
     if (playable) sources.push(playable);
   }
 
-  storePreparedSources(preparedCacheKey(jobInput.item, jobInput.partIndex), sources, 1800);
+  storePreparedSources(
+    preparedCacheKey(jobInput.item, jobInput.partIndex),
+    sources,
+    sources.length > 0 ? 1800 : PREPARE_MISS_TTL_SEC,
+  );
   return { ok: true, prepared: sources.length };
 }
 
