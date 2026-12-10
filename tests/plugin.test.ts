@@ -2030,52 +2030,64 @@ describe("bracketed series titles and broad category fallback", () => {
     assert.equal(broadSearchCategory("books", "7020"), "7000");
   });
 
-  it("hands off to prepare when 3030 is empty, finds the release under 3000, then serves it", () => {
-    const searches: Array<{ query?: string; category?: string }> = [];
-    installMockHost({
-      sourcesHandler: (q) => {
-        const qq = q as SourceQuery & { query?: string; category?: string };
-        if (q.kind === "indexer_search") {
-          searches.push({ query: qq.query, category: qq.category });
-          if (qq.category === "3000" && qq.query === "Sunrise on the Reaping collins") {
+  for (const configured of ["empty", "unrelated", "wrong files"]) {
+    it(`finds the release under 3000 when 3030 returns ${configured}`, () => {
+      const searches: Array<{ query?: string; category?: string }> = [];
+      installMockHost({
+        sourcesHandler: (q) => {
+          const qq = q as SourceQuery & { query?: string; category?: string };
+          if (q.kind === "indexer_search") {
+            searches.push({ query: qq.query, category: qq.category });
+            if (qq.category === "3000" && qq.query === "Sunrise on the Reaping collins") {
+              return [
+                {
+                  nzbUrl: "https://nzb.example/sunrise",
+                  title: "Suzanne.Collins-Sunrise.on.the.Reaping.A.Hunger.Games.Novel",
+                  size: 748_000_000,
+                  indexer: "MockGeek",
+                },
+              ];
+            }
+            if (qq.category === "3030" && configured !== "empty") {
+              return [{
+                nzbUrl: "https://nzb.example/wrong",
+                title: configured === "unrelated" ? "An Unrelated Audiobook" : "Suzanne Collins - Sunrise on the Reaping",
+                size: 748_000_000,
+              }];
+            }
+            return [];
+          }
+          if (q.kind === "usenet_check") return [{ nzbUrl: "https://nzb.example/sunrise", alive: true } as SourceCandidate];
+          if (q.kind === "release_files") {
+            if (q.candidate?.nzbUrl === "https://nzb.example/wrong") {
+              return [{ files: [{ index: 0, path: "readme.txt", size: 10 }] }];
+            }
             return [
               {
                 nzbUrl: "https://nzb.example/sunrise",
-                title: "Suzanne.Collins-Sunrise.on.the.Reaping.A.Hunger.Games.Novel",
-                size: 748_000_000,
-                indexer: "MockGeek",
+                files: [{ index: 0, path: "Sunrise on the Reaping/Sunrise on the Reaping.m4b", size: 740_000_000 }],
               },
             ];
           }
           return [];
-        }
-        if (q.kind === "usenet_check") return [{ nzbUrl: "https://nzb.example/sunrise", alive: true } as SourceCandidate];
-        if (q.kind === "release_files") {
-          return [
-            {
-              nzbUrl: "https://nzb.example/sunrise",
-              files: [{ index: 0, path: "Sunrise on the Reaping/Sunrise on the Reaping.m4b", size: 740_000_000 }],
-            },
-          ];
-        }
-        return [];
-      },
+        },
+      });
+
+      const first = parse(handle({ method: "POST", path: "/ether/v1/kinds/audiobooks/resolve", body: resolveBody }));
+      assert.equal(first.pending, true);
+      assert.equal(first.job, "/ether/job/prepare");
+      assert.ok(searches.every((s) => s.category === "3030"), "resolve stays in the configured category");
+
+      const prep = handle({ method: "POST", path: "/ether/job/prepare", body: resolveBody });
+      const prepBody = (typeof prep.body === "string" ? JSON.parse(prep.body) : prep.body) as { prepared: number };
+      assert.equal(prepBody.prepared, 1);
+      assert.ok(searches.some((s) => s.category === "3000"));
+
+      const second = parse(handle({ method: "POST", path: "/ether/v1/kinds/audiobooks/resolve", body: resolveBody }));
+      assert.equal(second.sources.length, 1);
+      assert.equal(second.sources[0].pattern, "release");
     });
-
-    const first = parse(handle({ method: "POST", path: "/ether/v1/kinds/audiobooks/resolve", body: resolveBody }));
-    assert.equal(first.pending, true);
-    assert.equal(first.job, "/ether/job/prepare");
-    assert.ok(searches.every((s) => s.category === "3030"), "resolve stays in the configured category");
-
-    const prep = handle({ method: "POST", path: "/ether/job/prepare", body: resolveBody });
-    const prepBody = (typeof prep.body === "string" ? JSON.parse(prep.body) : prep.body) as { prepared: number };
-    assert.equal(prepBody.prepared, 1);
-    assert.ok(searches.some((s) => s.category === "3000"));
-
-    const second = parse(handle({ method: "POST", path: "/ether/v1/kinds/audiobooks/resolve", body: resolveBody }));
-    assert.equal(second.sources.length, 1);
-    assert.equal(second.sources[0].pattern, "release");
-  });
+  }
 
   it("answers no sources after a prepare that found nothing, instead of looping", () => {
     let searchCount = 0;
