@@ -41,7 +41,7 @@ function errorResp(status: number, code: string, message: string): PluginRespons
   return jsonResp(status, { error: { code, message } });
 }
 
-const PLUGIN_VERSION = "1.0.6";
+const PLUGIN_VERSION = "1.0.7";
 const CHANGES_REV = "v6";
 
 function mergeCatalogUpserts(

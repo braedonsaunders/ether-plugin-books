@@ -1,6 +1,6 @@
 {
   "id": "ether.books",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "name": "Books and audiobooks",
   "description": "Adds Books and Audiobooks libraries powered by Open Library, Hardcover, Audible catalog metadata, Standard Ebooks and LibriVox, with free public-domain reading and listening plus release matching through configured sources.",
   "ether": {
