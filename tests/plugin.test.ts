@@ -27,6 +27,7 @@ import {
 } from "../src/hygiene.ts";
 import { entryToKindItem, mergeEntries, reconcileStoredCatalog } from "../src/curated.ts";
 import { handle } from "../src/plugin.ts";
+import { broadSearchCategory } from "../src/resolver.ts";
 import type {
   EtherHttpRequest,
   EtherHttpResponse,
@@ -1949,5 +1950,148 @@ describe("1.0.6 audiobook duplicate collapse & canonicalWorkTitle (1.0.8 fixes)"
       (allUpserted[1].fields.narrators as Array<{ name: string }>).map((n) => n.name),
       ["Karen Savage", "Rosamund Pike"],
     );
+  });
+});
+
+describe("bracketed series titles and broad category fallback", () => {
+  const sunriseAudio: KindItem = {
+    id: "aud-B0D6P455PH",
+    level: "audiobook",
+    title: "Sunrise on the Reaping (The Hunger Games)",
+    year: 2025,
+    playable: true,
+    fields: {
+      authors: [{ name: "Suzanne Collins", role: "Author" }],
+      narrators: [{ name: "Jefferson White", role: "Narrator" }],
+    },
+    hints: {
+      kind: "audiobooks",
+      source: "audible",
+      sourceId: "aud-B0D6P455PH",
+      title: "Sunrise on the Reaping (The Hunger Games)",
+      authors: ["Suzanne Collins"],
+      narrators: ["Jefferson White"],
+      series: "The Hunger Games",
+      year: 2025,
+      asin: "B0D6P455PH",
+      durationSec: 46080,
+      unabridged: true,
+      language: "English",
+      preferredFormat: "m4b",
+    },
+  } as KindItem;
+
+  const resolveBody = JSON.stringify({ item: sunriseAudio });
+  const parse = (resp: { body?: unknown }) =>
+    (typeof resp.body === "string" ? JSON.parse(resp.body) : resp.body) as {
+      sources: Array<{ pattern: string; release?: { title?: string } }>;
+      pending?: boolean;
+      job?: string;
+    };
+
+  it("drops a trailing bracketed series from the main title and search queries", () => {
+    assert.equal(extractTargetMeta(sunriseAudio).mainTitle, "Sunrise on the Reaping");
+    assert.deepEqual(buildSearchQueries(sunriseAudio), [
+      "Sunrise on the Reaping collins",
+      "B0D6P455PH",
+      "Sunrise on the Reaping",
+    ]);
+    const bracketed = { ...sunriseAudio, hints: { ...sunriseAudio.hints, title: "Dune [Book 1]" } } as KindItem;
+    assert.equal(extractTargetMeta(bracketed).mainTitle, "Dune");
+    const onlyBrackets = { ...sunriseAudio, hints: { ...sunriseAudio.hints, title: "(Untitled)" } } as KindItem;
+    assert.equal(extractTargetMeta(onlyBrackets).mainTitle, "(Untitled)");
+  });
+
+  it("accepts real indexer release names for the audiobook and rejects the soundtrack and ebook", () => {
+    const ok = scoreCandidate(sunriseAudio, {
+      title: "Suzanne.Collins-Sunrise.on.the.Reaping.A.Hunger.Games.Novel",
+      nzbUrl: "https://nzb.example/1",
+      size: 748_000_000,
+    });
+    assert.equal(ok.rejected, false, ok.reasons.join("; "));
+    const ebook = scoreCandidate(sunriseAudio, {
+      title: "Suzanne.Collins-[The.Hunger.Games]-Sunrise.on.the.Reaping.azw3.epub.mobi",
+      nzbUrl: "https://nzb.example/2",
+      size: 4_000_000,
+    });
+    assert.equal(ebook.rejected, true);
+    const ost = scoreCandidate(sunriseAudio, {
+      title: "VA-The Hunger Games Sunrise On The Reaping The Album-OST-2CD-FLAC-2026-PERFECT",
+      nzbUrl: "https://nzb.example/3",
+      size: 698_000_000,
+    });
+    assert.ok(ost.rejected || ost.score < ok.score, `OST should rank below the audiobook (${ost.score} vs ${ok.score})`);
+  });
+
+  it("picks the parent category only when the configured list lacks it", () => {
+    assert.equal(broadSearchCategory("audiobooks", "3030"), "3000");
+    assert.equal(broadSearchCategory("audiobooks", "3030, 3000"), undefined);
+    assert.equal(broadSearchCategory("books", "7000,7020"), undefined);
+    assert.equal(broadSearchCategory("books", "7020"), "7000");
+  });
+
+  it("hands off to prepare when 3030 is empty, finds the release under 3000, then serves it", () => {
+    const searches: Array<{ query?: string; category?: string }> = [];
+    installMockHost({
+      sourcesHandler: (q) => {
+        const qq = q as SourceQuery & { query?: string; category?: string };
+        if (q.kind === "indexer_search") {
+          searches.push({ query: qq.query, category: qq.category });
+          if (qq.category === "3000" && qq.query === "Sunrise on the Reaping collins") {
+            return [
+              {
+                nzbUrl: "https://nzb.example/sunrise",
+                title: "Suzanne.Collins-Sunrise.on.the.Reaping.A.Hunger.Games.Novel",
+                size: 748_000_000,
+                indexer: "MockGeek",
+              },
+            ];
+          }
+          return [];
+        }
+        if (q.kind === "usenet_check") return [{ nzbUrl: "https://nzb.example/sunrise", alive: true } as SourceCandidate];
+        if (q.kind === "release_files") {
+          return [
+            {
+              nzbUrl: "https://nzb.example/sunrise",
+              files: [{ index: 0, path: "Sunrise on the Reaping/Sunrise on the Reaping.m4b", size: 740_000_000 }],
+            },
+          ];
+        }
+        return [];
+      },
+    });
+
+    const first = parse(handle({ method: "POST", path: "/ether/v1/kinds/audiobooks/resolve", body: resolveBody }));
+    assert.equal(first.pending, true);
+    assert.equal(first.job, "/ether/job/prepare");
+    assert.ok(searches.every((s) => s.category === "3030"), "resolve stays in the configured category");
+
+    const prep = handle({ method: "POST", path: "/ether/job/prepare", body: resolveBody });
+    const prepBody = (typeof prep.body === "string" ? JSON.parse(prep.body) : prep.body) as { prepared: number };
+    assert.equal(prepBody.prepared, 1);
+    assert.ok(searches.some((s) => s.category === "3000"));
+
+    const second = parse(handle({ method: "POST", path: "/ether/v1/kinds/audiobooks/resolve", body: resolveBody }));
+    assert.equal(second.sources.length, 1);
+    assert.equal(second.sources[0].pattern, "release");
+  });
+
+  it("answers no sources after a prepare that found nothing, instead of looping", () => {
+    let searchCount = 0;
+    installMockHost({
+      sourcesHandler: (q) => {
+        if (q.kind === "indexer_search") searchCount++;
+        return [];
+      },
+    });
+    const first = parse(handle({ method: "POST", path: "/ether/v1/kinds/audiobooks/resolve", body: resolveBody }));
+    assert.equal(first.pending, true);
+    handle({ method: "POST", path: "/ether/job/prepare", body: resolveBody });
+    const before = searchCount;
+    const second = parse(handle({ method: "POST", path: "/ether/v1/kinds/audiobooks/resolve", body: resolveBody }));
+    assert.equal(second.pending, undefined);
+    assert.equal(second.sources.length, 0);
+    assert.equal(searchCount, before, "no new indexer searches while the miss is remembered");
   });
 });
