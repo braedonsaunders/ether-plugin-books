@@ -10,6 +10,7 @@ import {
   reconcileStoredCatalog,
   resetCatalogCachesForUpgrade,
 } from "./curated.ts";
+import { handleOpds, OPDS_ROUTE } from "./opds.ts";
 import { matchKindCandidates, resolveKindItem, runPrepareJob } from "./resolver.ts";
 import { rethrowIfHostFault } from "./text.ts";
 import type {
@@ -41,7 +42,7 @@ function errorResp(status: number, code: string, message: string): PluginRespons
   return jsonResp(status, { error: { code, message } });
 }
 
-const PLUGIN_VERSION = "1.0.7";
+const PLUGIN_VERSION = "1.1.0";
 const CHANGES_REV = "v6";
 
 function mergeCatalogUpserts(
@@ -118,6 +119,9 @@ function parseKindRoute(
 export function handle(req: PluginRequest): PluginResponse {
   try {
     const path = req.path || "/";
+    if (path === OPDS_ROUTE || path.startsWith(OPDS_ROUTE + "/")) {
+      return handleOpds(req, path.slice(OPDS_ROUTE.length) || "/");
+    }
     const settings = readSettings();
 
     // Standard lifecycle & diagnostics routes

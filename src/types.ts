@@ -96,7 +96,27 @@ export interface EtherHost {
     upsert: (kind: string, items: KindItem[]) => { accepted: number };
     delete: (kind: string, ids: string[]) => void;
     items: (kind: string, cursor?: string, limit?: number) => KindPage;
+    browse: (kind: string, query: KindBrowseRequest) => KindPage;
+    get: (kind: string, ids: string[]) => KindItem[];
   };
+  frontend: {
+    quickConnect: {
+      initiate: (device: FrontendPairingDevice) => {
+        code: string;
+        secret: string;
+        expiresAt: string;
+      };
+      poll: (secret: string) => { status: "pending" | "expired" | "approved"; token?: string };
+    };
+    exchangeCode: (code: string) => { token: string };
+  };
+}
+
+export interface FrontendPairingDevice {
+  deviceId: string;
+  deviceName?: string;
+  client?: string;
+  version?: string;
 }
 
 declare global {
@@ -202,6 +222,7 @@ export interface KindBrowseRequest {
   desc?: boolean;
   facets?: Record<string, string[]>;
   query?: string;
+  total?: "none" | "cheap" | "exact";
 }
 
 export interface KindExpandRequest {

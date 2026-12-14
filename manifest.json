@@ -1,6 +1,6 @@
 {
   "id": "ether.books",
-  "version": "1.0.7",
+  "version": "1.1.0",
   "name": "Books and audiobooks",
   "description": "Adds Books and Audiobooks libraries powered by Open Library, Hardcover, Audible catalog metadata, Standard Ebooks and LibriVox, with free public-domain reading and listening plus release matching through configured sources.",
   "ether": {
@@ -9,7 +9,7 @@
     "summary": "$t:plugin.summary",
     "author": { "name": "Ether" },
     "license": "MIT",
-    "capabilities": ["catalog_provider", "kind_resolver", "matcher", "ui"],
+    "capabilities": ["catalog_provider", "kind_resolver", "matcher", "ui", "frontend_adapter"],
     "permissions": {
       "network": [
         "api.hardcover.app",
@@ -43,6 +43,18 @@
       "$ref": "settings.schema.json"
     },
     "contributes": {
+      "frontendAdapters": [
+        {
+          "key": "opds",
+          "label": "$t:opds.title",
+          "protocolHint": "opds",
+          "pathPrefix": "/opds",
+          "auth": "ether_token",
+          "libraries": ["books", "audiobooks"],
+          "pairingPaths": ["/auth/device", "/auth/token", "/auth/exchange"],
+          "searchPaths": ["/search"]
+        }
+      ],
       "pages": [
         {
           "key": "status",
