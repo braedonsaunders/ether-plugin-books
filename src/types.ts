@@ -136,6 +136,8 @@ export interface PluginResponse {
   status: number;
   headers?: Record<string, string>;
   body: unknown;
+  media?: { itemRef: string; partIndex?: number; source?: string };
+  art?: { itemRef: string; role?: string };
 }
 
 export interface KindArtRef {
@@ -201,6 +203,7 @@ export interface KindItem {
   released?: number;
   rating?: number;
   playable: boolean;
+  unavailable?: { code: string; detail?: string };
   art?: KindArtRef[];
   fields: Record<string, unknown>;
   hints: ItemHints;

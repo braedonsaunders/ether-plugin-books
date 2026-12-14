@@ -1,8 +1,24 @@
 import strings from "../i18n/en.json";
+import {
+  AUDIOBOOK_TYPE,
+  audiobookManifest,
+  authors,
+  available,
+  itemBytes,
+  publication,
+  type BooksKind,
+} from "./opds-publication.ts";
 import type { PluginRequest, PluginResponse } from "./types.ts";
 
 export const OPDS_ROUTE = "/ether/v1/frontend/opds";
 const OPDS_TYPE = "application/opds+json";
+const PAGE_SIZE = 24;
+const SEARCH_LIMIT = 200;
+const KINDS: BooksKind[] = ["books", "audiobooks"];
+const KIND_TITLES: Record<BooksKind, string> = {
+  books: strings["kind.books.label"],
+  audiobooks: strings["kind.audiobooks.label"],
+};
 
 function json(
   status: number,
@@ -73,32 +89,269 @@ function navigation(href: string, title: string) {
   return { href, title, type: OPDS_TYPE };
 }
 
-export function handleOpds(req: PluginRequest, path: string): PluginResponse {
-  if (path.startsWith("/.pairing/")) return pairing(req, path);
-  if ((req.method !== "GET" && req.method !== "HEAD") || path !== "/") {
-    return error(404, "not_found", strings["opds.not_found"]);
+function isKind(kind: string): kind is BooksKind {
+  return kind === "books" || kind === "audiobooks";
+}
+
+function queryUrl(
+  url: string,
+  params: Record<string, string | undefined>,
+): string {
+  const query = Object.entries(params)
+    .flatMap(([key, value]) =>
+      value ? [`${key}=${encodeURIComponent(value)}`] : [],
+    )
+    .join("&");
+  return query ? `${url}?${query}` : url;
+}
+
+function feed(
+  base: string,
+  self: string,
+  title: string,
+  contents: object,
+  page?: {
+    current: number;
+    size: number;
+    first: string;
+    next?: string;
+    previous?: string;
+  },
+): PluginResponse {
+  const links = [
+    { href: self, type: OPDS_TYPE, rel: "self" },
+    { href: base, type: OPDS_TYPE, rel: "start" },
+    {
+      ...navigation(base + "/search{?query}", strings["opds.search"]),
+      rel: "search",
+      templated: true,
+    },
+  ];
+  if (page) {
+    links.push({ href: page.first, type: OPDS_TYPE, rel: "first" });
+    if (page.next)
+      links.push({ href: page.next, type: OPDS_TYPE, rel: "next" });
+    if (page.previous)
+      links.push({ href: page.previous, type: OPDS_TYPE, rel: "previous" });
   }
-  const origin = req.headers?.["X-Ether-Origin"]?.replace(/\/$/, "") ?? "";
-  const base = origin + "/opds";
   return json(
     200,
     {
-      metadata: { title: strings["opds.title"] },
-      links: [
-        { href: base, type: OPDS_TYPE, rel: "self" },
-        {
-          ...navigation(base + "/search{?query}", strings["opds.search"]),
-          rel: "search",
-          templated: true,
-        },
-      ],
-      navigation: [
-        navigation(base + "/books", strings["kind.books.label"]),
-        navigation(base + "/audiobooks", strings["kind.audiobooks.label"]),
-        navigation(base + "/new", strings["opds.new"]),
-        navigation(base + "/authors", strings["tab.authors"]),
-      ],
+      metadata: { title, currentPage: page?.current, itemsPerPage: page?.size },
+      links,
+      ...contents,
     },
     OPDS_TYPE,
   );
+}
+
+function catalogRoot(base: string): PluginResponse {
+  return feed(base, base, strings["opds.title"], {
+    navigation: [
+      ...KINDS.map((kind) => navigation(`${base}/${kind}`, KIND_TITLES[kind])),
+      navigation(base + "/new", strings["opds.new"]),
+      navigation(base + "/authors", strings["tab.authors"]),
+    ],
+  });
+}
+
+function catalogList(
+  req: PluginRequest,
+  base: string,
+  kind: BooksKind,
+  mode: "titles" | "new" | "authors" | "author",
+  path: string,
+): PluginResponse {
+  const cursor = req.query?.cursor?.[0];
+  const page = Number(req.query?.page?.[0] ?? 1);
+  const author = req.query?.author?.[0]?.trim();
+  if (
+    !Number.isSafeInteger(page) ||
+    page < 1 ||
+    page >= Number.MAX_SAFE_INTEGER ||
+    (cursor && cursor.length > 4096) ||
+    (mode === "author" && (!author || author.length > 500))
+  ) {
+    return error(400, "invalid_page", strings["opds.invalid_page"]);
+  }
+  const params = { author: mode === "author" ? author : undefined };
+  const url = base + path;
+  const first = queryUrl(url, params);
+  const self = cursor
+    ? queryUrl(url, { ...params, cursor, page: String(page) })
+    : first;
+  let result;
+  try {
+    result = ether.kinds.browse(kind, {
+      cursor,
+      limit: PAGE_SIZE,
+      total: "none",
+      sort: mode === "new" ? "added" : "title",
+      desc: mode === "new",
+      facets: mode === "author" && author ? { authors: [author] } : undefined,
+    });
+  } catch (err) {
+    if (cursor && String(err).includes("invalid cursor")) {
+      return error(400, "invalid_page", strings["opds.invalid_page"]);
+    }
+    throw err;
+  }
+  const items = result.items.filter(available);
+  const pagination = {
+    current: page,
+    size: PAGE_SIZE,
+    first,
+    next: result.nextCursor
+      ? queryUrl(url, {
+          ...params,
+          cursor: result.nextCursor,
+          page: String(page + 1),
+        })
+      : undefined,
+  };
+  if (mode === "authors") {
+    const names = [...new Set(items.flatMap(authors))].sort((a, b) =>
+      a.localeCompare(b),
+    );
+    return feed(
+      base,
+      self,
+      strings["tab.authors"],
+      {
+        navigation: names.map((name) =>
+          navigation(
+            queryUrl(`${base}/author/${kind}`, { author: name }),
+            name,
+          ),
+        ),
+      },
+      pagination,
+    );
+  }
+  const title =
+    mode === "new" ? strings["opds.new"] : (params.author ?? KIND_TITLES[kind]);
+  return feed(
+    base,
+    self,
+    title,
+    {
+      publications: items.map((item) => publication(base, kind, item)),
+    },
+    pagination,
+  );
+}
+
+function search(req: PluginRequest, base: string): PluginResponse {
+  const query = req.query?.query?.[0]?.trim();
+  if (!query) {
+    return feed(base, base + "/search", strings["opds.search"], {
+      publications: [],
+    });
+  }
+  if (query.length > 500) {
+    return error(400, "invalid_query", strings["opds.search_too_long"]);
+  }
+  const page = Number(req.query?.page?.[0] ?? 1);
+  const offset = (page - 1) * PAGE_SIZE;
+  if (!Number.isSafeInteger(page) || offset < 0 || offset >= SEARCH_LIMIT) {
+    return error(400, "invalid_page", strings["opds.invalid_page"]);
+  }
+  const end = offset + PAGE_SIZE;
+  let hasMore = false;
+  const publications = KINDS.flatMap((kind) => {
+    // Host search returns a ranked window with no cursor. Ask for one
+    // extra result to tell whether another page fits in that window.
+    const { items } = ether.kinds.browse(kind, {
+      query,
+      total: "none",
+      limit: Math.min(end + 1, SEARCH_LIMIT),
+    });
+    if (items.length > end) hasMore = true;
+    return items
+      .slice(offset, end)
+      .filter(available)
+      .map((item) => publication(base, kind, item));
+  });
+  const pageUrl = (number: number) =>
+    queryUrl(base + "/search", {
+      query,
+      page: number > 1 ? String(number) : undefined,
+    });
+  return feed(
+    base,
+    pageUrl(page),
+    strings["opds.search"],
+    { publications },
+    {
+      current: page,
+      size: PAGE_SIZE * KINDS.length,
+      first: pageUrl(1),
+      next: hasMore ? pageUrl(page + 1) : undefined,
+      previous: page > 1 ? pageUrl(page - 1) : undefined,
+    },
+  );
+}
+
+function itemResponse(
+  req: PluginRequest,
+  base: string,
+  kind: BooksKind,
+  id: string,
+  action: string,
+  rawIndex?: string,
+): PluginResponse {
+  const missing = () => error(404, "not_found", strings["opds.not_found"]);
+  if (!/^[a-z0-9][a-z0-9._~-]{0,127}$/i.test(id) || req.query?.part)
+    return missing();
+  const index = rawIndex === undefined ? undefined : Number(rawIndex);
+  if (
+    rawIndex !== undefined &&
+    (!/^\d+$/.test(rawIndex) || !Number.isSafeInteger(index))
+  ) {
+    return missing();
+  }
+  const [item] = ether.kinds.get(kind, [id]);
+  if (!item || !available(item)) return missing();
+  if (
+    kind === "audiobooks" &&
+    action === "manifest.json" &&
+    index === undefined
+  ) {
+    return json(200, audiobookManifest(base, item), AUDIOBOOK_TYPE);
+  }
+  return itemBytes(kind, item, action, index) ?? missing();
+}
+
+export function handleOpds(req: PluginRequest, path: string): PluginResponse {
+  if (path.startsWith("/.pairing/")) return pairing(req, path);
+  const missing = () => error(404, "not_found", strings["opds.not_found"]);
+  if (req.method !== "GET" && req.method !== "HEAD") return missing();
+  const origin = req.headers?.["X-Ether-Origin"]?.replace(/\/$/, "") ?? "";
+  const base = origin + "/opds";
+  path = path.replace(/\/$/, "") || "/";
+  if (path === "/") return catalogRoot(base);
+  if (path === "/search") return search(req, base);
+  if (path === "/new" || path === "/authors") {
+    const title =
+      path === "/new" ? strings["opds.new"] : strings["tab.authors"];
+    return feed(base, base + path, title, {
+      navigation: KINDS.map((kind) =>
+        navigation(`${base}${path}/${kind}`, KIND_TITLES[kind]),
+      ),
+    });
+  }
+  const [, route, kind, id, action, index, ...extra] = path.split("/");
+  if (isKind(route) && kind === undefined)
+    return catalogList(req, base, route, "titles", path);
+  if (!isKind(kind)) return missing();
+  if (
+    id === undefined &&
+    (route === "new" || route === "authors" || route === "author")
+  ) {
+    return catalogList(req, base, kind, route, path);
+  }
+  if (route === "items" && id && action && extra.length === 0) {
+    return itemResponse(req, base, kind, id, action, index);
+  }
+  return missing();
 }
