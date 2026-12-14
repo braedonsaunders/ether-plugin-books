@@ -1,4 +1,4 @@
-import strings from "../i18n/en.json";
+import strings from "../i18n/en.json" with { type: "json" };
 import type { KindItem, KindItemPart, PluginResponse } from "./types.ts";
 
 export type BooksKind = "books" | "audiobooks";
@@ -104,8 +104,10 @@ function cover(item: KindItem) {
 function coverLink(url: string, item: KindItem) {
   const art = cover(item);
   if (!art) return undefined;
+  const extension = /\.(avif|gif|jxl|png|webp)(?:[?#]|$)/i.exec(art.url)?.[1];
   return {
     href: url + "/cover",
+    type: extension ? `image/${extension.toLowerCase()}` : "image/jpeg",
     width: positive(art.width),
     height: positive(art.height),
   };

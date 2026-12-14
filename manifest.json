@@ -46,7 +46,7 @@
       "frontendAdapters": [
         {
           "key": "opds",
-          "label": "$t:opds.title",
+          "label": "Books and audiobooks for reader apps",
           "protocolHint": "opds",
           "pathPrefix": "/opds",
           "auth": "ether_token",

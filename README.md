@@ -19,6 +19,23 @@ Ether content plugin providing dedicated **Books** (`media: "book"`) and **Audio
 - **Incremental sync (`/changes`) & live facet expansion (`/expand`)**:
   - Keeps searched, expanded, and read/listened titles alive across syncs and hydrates full author, narrator, series, and genre catalogs on demand.
 
+## Reader apps
+
+Enable **Books and audiobooks for reader apps** under **Apps**. In a reader
+that supports OPDS 2.0, add the URL shown there, for example
+`https://ether.example/opds`.
+
+In **Connect apps**, choose the viewer and get a token for that app. If the
+reader asks for a username and password, enter `ether` as the username and
+paste the token as the password. The reader sees the books and audiobooks
+shared with that viewer, subject to their library rules and age restrictions.
+
+Reader apps with their own sign-in screen can post JSON to the app address
+followed by `/auth/device` (send `deviceId`, then display the returned `code`)
+and `/auth/token` (send the returned `secret` to check for approval). They can
+also post a one-time `code` from **Connect apps** to `/auth/exchange`. Both
+methods return a token the app can send as a bearer token or Basic password.
+
 ## Releasing
 
 1. Bump `version` in `manifest.json`. Set `MIN_ETHER` to the oldest Ether release the new version needs. Optionally add a `## <version>` section to `CHANGELOG.md`.

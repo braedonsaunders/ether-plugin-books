@@ -1,6 +1,15 @@
 {
   "cases": [
     {
+      "name": "OPDS catalog entry point",
+      "method": "GET",
+      "path": "/ether/v1/frontend/opds/",
+      "wantStatus": 200,
+      "wantFields": {
+        "metadata": { "title": "Books and audiobooks for reader apps" }
+      }
+    },
+    {
       "name": "health route",
       "method": "GET",
       "path": "/ether/health",

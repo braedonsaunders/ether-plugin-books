@@ -1,4 +1,4 @@
-import strings from "../i18n/en.json";
+import strings from "../i18n/en.json" with { type: "json" };
 import {
   AUDIOBOOK_TYPE,
   audiobookManifest,
@@ -76,7 +76,14 @@ function pairing(req: PluginRequest, path: string): PluginResponse {
         return error(400, "invalid_request", strings["opds.code_required"]);
       try {
         return json(200, ether.frontend.exchangeCode(code));
-      } catch {
+      } catch (err) {
+        if (
+          !(err instanceof Error) ||
+          !("code" in err) ||
+          err.code !== "forbidden"
+        ) {
+          throw err;
+        }
         return error(401, "code_unavailable", strings["opds.code_unavailable"]);
       }
     }
@@ -109,10 +116,12 @@ function feed(
   base: string,
   self: string,
   title: string,
-  contents: object,
+  contents:
+    | { publications: ReturnType<typeof publication>[] }
+    | { navigation: ReturnType<typeof navigation>[] },
   page?: {
     current: number;
-    size: number;
+    size?: number;
     first: string;
     next?: string;
     previous?: string;
@@ -134,12 +143,18 @@ function feed(
     if (page.previous)
       links.push({ href: page.previous, type: OPDS_TYPE, rel: "previous" });
   }
+  const count =
+    "publications" in contents
+      ? contents.publications.length
+      : contents.navigation.length;
   return json(
     200,
     {
       metadata: { title, currentPage: page?.current, itemsPerPage: page?.size },
       links,
-      ...contents,
+      ...(count
+        ? contents
+        : { navigation: [navigation(base, strings["opds.title"])] }),
     },
     OPDS_TYPE,
   );
@@ -199,7 +214,7 @@ function catalogList(
   const items = result.items.filter(available);
   const pagination = {
     current: page,
-    size: PAGE_SIZE,
+    size: mode === "authors" ? undefined : PAGE_SIZE,
     first,
     next: result.nextCursor
       ? queryUrl(url, {

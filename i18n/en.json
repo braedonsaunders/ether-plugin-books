@@ -17,7 +17,7 @@
   "opds.device_id_required": "Enter a device ID.",
   "opds.secret_required": "Enter the sign-in request secret.",
   "opds.code_required": "Enter a sign-in code.",
-  "opds.code_unavailable": "This sign-in code has expired or is already used.",
+  "opds.code_unavailable": "Enter a new sign-in code.",
   "opds.not_found": "This page is unavailable.",
   "opds.invalid_page": "Open this list again to find the current page.",
   "opds.search_too_long": "Enter up to 500 characters to search.",

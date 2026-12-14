@@ -17,7 +17,7 @@ jobs:
       contents: write
     env:
       # Ether release whose `ether plugin` kit checks and packs this plugin.
-      ETHER_REF: ${{ vars.ETHER_REF || 'v0.3.19' }}
+      ETHER_REF: ${{ vars.ETHER_REF || 'v0.4.0' }}
     steps:
       - uses: actions/checkout@v4
       - name: Fetch Ether
