@@ -52,7 +52,7 @@ export interface SourceCandidate {
 }
 
 export interface SourceQuery {
-  kind: "indexer_search" | "debrid_check" | "release_files" | "usenet_check";
+  kind: "indexers" | "debrid" | "indexer_search" | "debrid_check" | "release_files" | "usenet_check";
   query?: string;
   category?: string;
   profile?: string;
@@ -61,6 +61,13 @@ export interface SourceQuery {
   magnet?: string;
   nzbUrl?: string;
   candidate?: SourceCandidate;
+  timeoutMs?: number;
+}
+
+export interface SourceResult {
+  candidates?: SourceCandidate[];
+  indexers?: Array<{ indexerId: string }>;
+  enabled?: boolean;
 }
 
 export interface EtherHost {
@@ -89,6 +96,7 @@ export interface EtherHost {
   };
   http: {
     fetch: (req: EtherHttpRequest) => EtherHttpResponse;
+    fetchMany: (reqs: EtherHttpRequest[]) => Array<EtherHttpResponse | { error: { code: string } }>;
     fetchToCache: (req: EtherHttpRequest & { libraryKey: string; name: string }) => {
       blob: string;
       size: number;
@@ -100,7 +108,7 @@ export interface EtherHost {
     read: (ref: string, range: { offset: number; length: number }) => { bodyBase64: string };
   };
   sources: {
-    resolve: (q: SourceQuery) => { candidates: SourceCandidate[] };
+    resolve: (q: SourceQuery) => SourceResult;
   };
   kinds: {
     upsert: (kind: string, items: KindItem[]) => { accepted: number };

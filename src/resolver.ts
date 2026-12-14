@@ -13,7 +13,7 @@ import {
   scoreCandidate,
   selectReleaseFiles,
 } from "./matching.ts";
-import { fnv1aHex, rethrowIfHostFault } from "./text.ts";
+import { fnv1aHex, rethrowIfHostFault, safeHttpsUrl } from "./text.ts";
 import type {
   KindItem,
   KindMatchRequest,
@@ -24,6 +24,8 @@ import type {
   PluginSettings,
   ReleaseFile,
   SourceCandidate,
+  SourceQuery,
+  SourceResult,
 } from "./types.ts";
 
 const SOFT_RESOLVE_BUDGET_MS = 2100;
@@ -116,13 +118,9 @@ function pendingJobKey(item: KindItem, partIndex?: number): string {
   return `job:${item.level}:${item.id}${p}`;
 }
 
-function resolveDirectSources(
-  item: KindItem,
-  settings: PluginSettings,
-  partIndex?: number,
-): PlayableSource[] {
+function audiobookPartUrls(item: KindItem, settings: PluginSettings): string[] | null | undefined {
   const hints = item.hints;
-  if (!hints) return [];
+  if (!hints) return undefined;
 
   // Multi-part direct audiobook (e.g. LibriVox ordered chapter MP3s):
   // prefer inline hints.partUrls (tests), then KV store, then live LibriVox hydration.
@@ -140,6 +138,28 @@ function resolveDirectSources(
       partUrls = fresh.partUrls;
     }
   }
+  return partUrls;
+}
+
+export function directAudiobookAvailable(item: KindItem, settings: PluginSettings): boolean {
+  const parts = item.hints?.parts ?? [];
+  if (!parts.length) {
+    return Boolean(item.hints?.directSources?.some((source) =>
+      safeHttpsUrl(source.url) && source.mime.startsWith("audio/"),
+    ));
+  }
+  const urls = audiobookPartUrls(item, settings);
+  return Boolean(urls && parts.every((_, index) => safeHttpsUrl(urls[index])));
+}
+
+function resolveDirectSources(
+  item: KindItem,
+  settings: PluginSettings,
+  partIndex?: number,
+): PlayableSource[] {
+  const hints = item.hints;
+  if (!hints) return [];
+  const partUrls = audiobookPartUrls(item, settings);
 
   if (Array.isArray(partUrls) && partUrls.length > 0) {
     const idx =
@@ -188,6 +208,93 @@ function safeResolveSources(query: Parameters<typeof ether.sources.resolve>[0]):
     ether.log(`sources.resolve(${query.kind}) failed: ${String(err)}`);
     return [];
   }
+}
+
+function availabilityQuery(query: SourceQuery): SourceResult | undefined {
+  try {
+    return ether.sources.resolve(query);
+  } catch (err) {
+    if ((err as { code?: string })?.code !== "forbidden") rethrowIfHostFault(err);
+    return undefined;
+  }
+}
+
+export function opdsSourcePolicy() {
+  return {
+    indexers: Boolean(availabilityQuery({ kind: "indexers" })?.indexers?.length),
+    debrid: availabilityQuery({ kind: "debrid" })?.enabled === true,
+  };
+}
+
+function confirmedRelease(
+  candidate: SourceCandidate,
+  policy: ReturnType<typeof opdsSourcePolicy>,
+): boolean {
+  if (isUsenetOnlyCandidate(candidate)) {
+    if (!policy.indexers) return false;
+    const verdict = availabilityQuery({
+      kind: "usenet_check",
+      nzbUrl: candidate.nzbUrl,
+      candidate,
+    })?.candidates?.[0]?.usenetCheck;
+    return verdict?.available === true && !verdict.playbackFailed;
+  }
+  if (!policy.debrid || !candidate.infoHash) return false;
+  if (candidate.cached) return true;
+  const checked = availabilityQuery({ kind: "debrid_check", infoHash: candidate.infoHash });
+  if (!checked?.candidates?.some((result) => result.cached && result.infoHash?.toLowerCase() === candidate.infoHash?.toLowerCase())) {
+    return false;
+  }
+  candidate.cached = true;
+  return true;
+}
+
+export function opdsRelease(
+  item: KindItem,
+  settings: PluginSettings,
+  policy: ReturnType<typeof opdsSourcePolicy>,
+  deadline: number,
+  partIndex?: number,
+): PlayableSource | undefined {
+  if ((!policy.indexers && !policy.debrid) || Date.now() >= deadline) return undefined;
+  const key = preparedCacheKey(item, partIndex);
+  const prepared = loadPreparedSources<PlayableSource[]>(key);
+  for (const source of prepared ?? []) {
+    if (source.release?.candidate && confirmedRelease(source.release.candidate, policy)) return source;
+    if (Date.now() >= deadline) return undefined;
+  }
+  if (!policy.indexers || prepared?.length === 0) return undefined;
+
+  const category = item.level === "audiobook" ? settings.audiobookCategories : settings.ebookCategories;
+  const broad = broadSearchCategory(item.level === "audiobook" ? "audiobooks" : "books", category);
+  const query = buildSearchQueries(item)[0];
+  if (!query) return undefined;
+  const result = availabilityQuery({
+    kind: "indexer_search",
+    category: broad ? `${category},${broad}` : category,
+    query,
+    timeoutMs: Math.max(1, Math.min(600, deadline - Date.now())),
+  });
+  const matching = (result?.candidates ?? [])
+    .map((candidate) => ({ candidate, match: scoreCandidate(item, candidate, settings) }))
+    .filter(({ match }) => !match.rejected)
+    .sort((a, b) => b.match.score - a.match.score);
+  for (const [index, { candidate }] of matching.slice(0, 3).entries()) {
+    if (Date.now() >= deadline) break;
+    if (!confirmedRelease(candidate, policy)) continue;
+    const files = candidate.files?.length ? candidate.files : availabilityQuery({
+      kind: "release_files",
+      infoHash: candidate.infoHash,
+      candidate,
+    })?.candidates?.[0]?.files;
+    if (!files?.length) continue;
+    const source = inspectCandidateToPlayable(item, candidate, index, partIndex, files);
+    if (source) {
+      storePreparedSources(key, [source, ...(prepared ?? []).filter((other) => other.id !== source.id)], 1800);
+      return source;
+    }
+  }
+  return undefined;
 }
 
 function inspectCandidateToPlayable(

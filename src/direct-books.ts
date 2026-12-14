@@ -1,6 +1,6 @@
 import { buildUserAgent, cacheGet, cachePut } from "./cache.ts";
 import { decodeXmlEntities, fnv1aHex, rethrowIfHostFault, safeHttpsUrl } from "./text.ts";
-import type { BookDirectSource, EtherHttpResponse, KindItem, PlayableSource, PluginSettings } from "./types.ts";
+import type { BookDirectSource, EtherHttpRequest, EtherHttpResponse, KindItem, PlayableSource, PluginSettings } from "./types.ts";
 
 const STANDARD_EBOOKS = "https://standardebooks.org";
 const VERIFIED_TTL_SEC = 6 * 3600;
@@ -59,12 +59,54 @@ function startsAtZero(resp: EtherHttpResponse): boolean {
     (resp.status === 206 && /^bytes 0-\d+\//i.test(header(resp, "content-range")));
 }
 
-function probe(url: string, headers: Record<string, string>): EtherHttpResponse {
-  return ether.http.fetch({
+function probeRequest(url: string, headers: Record<string, string>): EtherHttpRequest {
+  return {
     url,
-    headers: { ...headers, Range: `bytes=0-${PROBE_BYTES - 1}` },
+    headers: { ...headers, "Cache-Control": "no-cache", Range: `bytes=0-${PROBE_BYTES - 1}` },
     timeoutMs: 1500,
+  };
+}
+
+function sourceHeaders(source: BookDirectSource, settings: PluginSettings): Record<string, string> {
+  return { "User-Agent": buildUserAgent(settings), Accept: source.mime };
+}
+
+function availabilityKey(source: BookDirectSource): string {
+  return `book-available:${fnv1aHex(`${source.url}\n${source.format}\n${source.mime}`)}`;
+}
+
+function recordAvailability(source: BookDirectSource, available: boolean): void {
+  cachePut(availabilityKey(source), { url: source.url, available }, available ? 600 : 60);
+}
+
+export function availableBookFiles(items: KindItem[], settings: PluginSettings): Set<string> {
+  const available = new Set<string>();
+  const probes = items.flatMap(directBookFiles).flatMap(({ id, source }) => {
+    const url = safeHttpsUrl(source.url);
+    if (!url || isHtml(source.mime)) return [];
+    const cached = cacheGet<{ url: string; available: boolean }>(availabilityKey(source));
+    if (cached?.url === source.url) {
+      if (cached.available) available.add(id);
+      return [];
+    }
+    return [{ id, source, url, request: probeRequest(url, sourceHeaders(source, settings)) }];
   });
+  for (let offset = 0; offset < probes.length; offset += 64) {
+    const batch = probes.slice(offset, offset + 64);
+    const responses = ether.http.fetchMany(batch.map(({ request }) => request));
+    for (const [index, { id, source, url }] of batch.entries()) {
+      const response = responses[index];
+      if (!response || "error" in response) continue;
+      // Standard Ebooks issues this public continuation only after locating
+      // the file. The resolver checks the actual ZIP bytes on acquisition.
+      const found = startsAtZero(response) &&
+        (Boolean(standardEbooksContinuation(url, response.body)) ||
+          acceptsPrefix(source, response.body, response.bodyBase64, header(response, "content-type")));
+      recordAvailability(source, found);
+      if (found) available.add(id);
+    }
+  }
+  return available;
 }
 
 interface VerifiedBook {
@@ -93,15 +135,15 @@ function verifiedBook(
     }
   }
 
-  const headers = { "User-Agent": buildUserAgent(settings), Accept: source.mime };
+  const headers = sourceHeaders(source, settings);
   try {
     let downloadUrl = url;
-    let response = probe(url, headers);
+    let response = ether.http.fetch(probeRequest(url, headers));
     if (!startsAtZero(response)) return undefined;
     const continuation = standardEbooksContinuation(url, response.body);
     if (continuation) {
       downloadUrl = continuation;
-      response = probe(downloadUrl, headers);
+      response = ether.http.fetch(probeRequest(downloadUrl, headers));
     }
     const mime = header(response, "content-type");
     if (!startsAtZero(response) || !acceptsPrefix(source, response.body, response.bodyBase64, mime)) {
@@ -141,6 +183,7 @@ export function resolveDirectBooks(
   return directBookFiles(item).flatMap(({ source, id }) => {
     if (requestedSource && requestedSource !== id) return [];
     const book = verifiedBook(source, libraryKey, `${id}.${source.format}`, settings);
+    recordAvailability(source, Boolean(book));
     if (!book) return [];
     return [{
       id,

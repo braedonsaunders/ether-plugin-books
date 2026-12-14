@@ -1,4 +1,5 @@
 import strings from "../i18n/en.json" with { type: "json" };
+import { directBookFiles } from "./direct-books.ts";
 import type { KindItem, KindItemPart, PluginResponse } from "./types.ts";
 
 export type BooksKind = "books" | "audiobooks";
@@ -122,18 +123,7 @@ function formatType(item: KindItem, fallback: string): string {
     : fallback;
 }
 
-// The indices are the existing resolver's source IDs. Keep them stable even
-// when a publication has several direct editions with different formats.
-function ebookFiles(item: KindItem) {
-  const direct = (item.hints?.directSources ?? []).filter(
-    (source) => source.url,
-  );
-  return direct.length
-    ? direct.map((source, index) => ({ type: source.mime, index }))
-    : [{ type: formatType(item, FILE_TYPES.epub), index: undefined }];
-}
-
-function audioType(item: KindItem, part?: KindItemPart): string {
+export function audioType(item: KindItem, part?: KindItemPart): string {
   return (
     part?.mime ||
     item.hints?.directSources?.find(
@@ -143,12 +133,19 @@ function audioType(item: KindItem, part?: KindItemPart): string {
   );
 }
 
-export function publication(base: string, kind: BooksKind, item: KindItem) {
+export type EbookFile = { type: string; index?: number };
+
+export function publication(
+  base: string,
+  kind: BooksKind,
+  item: KindItem,
+  acquisition: { ebooks: EbookFile[] } | { audio: string[] },
+) {
   const url = itemUrl(base, kind, item);
   const image = coverLink(url, item);
   const links =
-    kind === "books"
-      ? ebookFiles(item).map(({ type, index }) => ({
+    "ebooks" in acquisition
+      ? acquisition.ebooks.map(({ type, index }) => ({
           href: index === undefined ? url + "/file" : `${url}/file/${index}`,
           type,
           rel: ACQUISITION,
@@ -161,10 +158,10 @@ export function publication(base: string, kind: BooksKind, item: KindItem) {
           },
         ];
   const declared = parts(item);
-  if (kind === "audiobooks" && declared.length <= 1) {
+  if ("audio" in acquisition && declared.length <= 1) {
     links.push({
       href: declared.length ? url + "/part/0" : url + "/file",
-      type: audioType(item, declared[0]),
+      type: acquisition.audio[0],
       rel: ACQUISITION,
     });
   }
@@ -175,14 +172,14 @@ export function publication(base: string, kind: BooksKind, item: KindItem) {
   };
 }
 
-export function audiobookManifest(base: string, item: KindItem) {
+export function audiobookManifest(base: string, item: KindItem, types: string[]) {
   const url = itemUrl(base, "audiobooks", item);
   const image = coverLink(url, item);
   const declared = parts(item);
   const readingOrder = declared.length
     ? declared.map((part, index) => ({
         href: `${url}/part/${index}`,
-        type: audioType(item, part),
+        type: types[index],
         title:
           textField(part.name) ??
           strings["opds.part"].replace("{number}", String(index + 1)),
@@ -193,7 +190,7 @@ export function audiobookManifest(base: string, item: KindItem) {
     : [
         {
           href: url + "/file",
-          type: audioType(item),
+          type: types[0],
           title: item.title,
           duration: duration(item),
         },
@@ -233,10 +230,8 @@ export function itemBytes(
     };
   } else if (action === "file") {
     if (kind === "books") {
-      if (!ebookFiles(item).some((file) => file.index === index))
-        return undefined;
-      const source =
-        index === undefined ? undefined : `direct-${item.id}-${index}`;
+      const source = directBookFiles(item).find((file) => file.index === index)?.id;
+      if (index !== undefined && !source) return undefined;
       return { status: 200, body: null, media: { itemRef: ref, source } };
     }
     if (index === undefined && parts(item).length === 0) {
