@@ -13,6 +13,7 @@ export interface EtherHttpResponse {
   status: number;
   headers?: Record<string, string>;
   body: string;
+  bodyBase64?: string;
 }
 
 export interface ReleaseFile {
@@ -88,6 +89,15 @@ export interface EtherHost {
   };
   http: {
     fetch: (req: EtherHttpRequest) => EtherHttpResponse;
+    fetchToCache: (req: EtherHttpRequest & { libraryKey: string; name: string }) => {
+      blob: string;
+      size: number;
+      status: number;
+    };
+  };
+  cache: {
+    put: (libraryKey: string, name: string, data: { body: string; bodyBase64?: string }) => { ref: string };
+    read: (ref: string, range: { offset: number; length: number }) => { bodyBase64: string };
   };
   sources: {
     resolve: (q: SourceQuery) => { candidates: SourceCandidate[] };
@@ -265,6 +275,7 @@ export interface PlayableSource {
   size?: number;
   durationSec?: number;
   url?: string;
+  blobRef?: string;
   headers?: Record<string, string>;
   release?: ReleaseHint;
 }
@@ -273,6 +284,7 @@ export interface KindResolveRequest {
   libraryKey?: string;
   item: KindItem;
   partIndex?: number;
+  source?: string;
   client?: Record<string, unknown>;
 }
 

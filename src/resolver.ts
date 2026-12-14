@@ -4,6 +4,7 @@
 // other editions with strict W186 #659 explicit file/fileIndex/fileHint targeting.
 
 import { loadPartUrls, loadPreparedSources, storePreparedSources } from "./cache.ts";
+import { resolveDirectBooks } from "./direct-books.ts";
 import { fetchLibriVoxById } from "./providers/librivox.ts";
 import {
   buildSearchQueries,
@@ -160,15 +161,14 @@ function resolveDirectSources(
     }
   }
 
-  // Direct ebook/audiobook files (e.g. Standard Ebooks / Project Gutenberg EPUBs)
+  // Single-file direct audiobooks.
   if (Array.isArray(hints.directSources) && hints.directSources.length > 0) {
-    const isAudio = hints.kind === "audiobooks" || item.level === "audiobook";
     return hints.directSources
       .filter((s) => s.url)
       .map((s, i) => ({
         id: `direct-${item.id}-${i}`,
         label: s.label || `${s.format.toUpperCase()} edition`,
-        pattern: isAudio ? "range" : "download",
+        pattern: "range",
         mime: s.mime,
         size: s.size,
         durationSec: s.durationSec,
@@ -291,8 +291,10 @@ export function resolveKindItem(
     return { sources: [] };
   }
 
-  // 1. Direct public-domain sources resolve instantaneously.
-  const direct = resolveDirectSources(item, settings, req.partIndex);
+  // Verify direct books before handing their bytes to Ether's client adapters.
+  const direct = item.level === "book"
+    ? resolveDirectBooks(item, settings, req.libraryKey || "pk-ether-books-books", req.source)
+    : resolveDirectSources(item, settings, req.partIndex);
   if (direct.length > 0) {
     return { sources: direct, ttlSec: 6 * 3600 };
   }
