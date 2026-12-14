@@ -172,7 +172,11 @@ export function publication(
   };
 }
 
-export function audiobookManifest(base: string, item: KindItem, types: string[]) {
+export function audiobookManifest(
+  base: string,
+  item: KindItem,
+  types: string[],
+) {
   const url = itemUrl(base, "audiobooks", item);
   const image = coverLink(url, item);
   const declared = parts(item);
@@ -230,7 +234,9 @@ export function itemBytes(
     };
   } else if (action === "file") {
     if (kind === "books") {
-      const source = directBookFiles(item).find((file) => file.index === index)?.id;
+      const source = directBookFiles(item).find(
+        (file) => file.index === index,
+      )?.id;
       if (index !== undefined && !source) return undefined;
       return { status: 200, body: null, media: { itemRef: ref, source } };
     }

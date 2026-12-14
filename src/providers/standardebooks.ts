@@ -122,6 +122,8 @@ export function parseStandardEbooksAtom(xml: string, limit = 60): NormalizedEntr
     const bestEpub = epubUrl || advancedEpubUrl;
     const directSources: BookDirectSource[] = [];
     if (bestEpub) {
+      // Store the public permalink. Its download continuation expires in
+      // seconds, so the byte resolver follows it on demand.
       directSources.push({
         url: bestEpub,
         mime: "application/epub+zip",

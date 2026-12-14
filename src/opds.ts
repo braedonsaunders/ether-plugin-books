@@ -11,7 +11,11 @@ import {
   publication,
   type BooksKind,
 } from "./opds-publication.ts";
-import { directAudiobookAvailable, opdsRelease, opdsSourcePolicy } from "./resolver.ts";
+import {
+  directAudiobookAvailable,
+  opdsRelease,
+  opdsSourcePolicy,
+} from "./resolver.ts";
 import type { KindItem, PluginRequest, PluginResponse } from "./types.ts";
 
 export const OPDS_ROUTE = "/ether/v1/frontend/opds";
@@ -110,8 +114,9 @@ function isKind(kind: string): kind is BooksKind {
 }
 
 function visibleKinds(): BooksKind[] {
-  return KINDS.filter((kind) =>
-    ether.kinds.browse(kind, { limit: 1, total: "none" }).items.length > 0,
+  return KINDS.filter(
+    (kind) =>
+      ether.kinds.browse(kind, { limit: 1, total: "none" }).items.length > 0,
   );
 }
 
@@ -120,38 +125,68 @@ function acquisitionLookup() {
   const policy = opdsSourcePolicy();
   let deadline: number | undefined;
   const release = (item: KindItem, index?: number) =>
-    opdsRelease(item, settings, policy, deadline ??= Date.now() + RELEASE_LOOKUP_BUDGET_MS, index);
+    opdsRelease(
+      item,
+      settings,
+      policy,
+      (deadline ??= Date.now() + RELEASE_LOOKUP_BUDGET_MS),
+      index,
+    );
   const audioTypes = (item: KindItem): string[] | undefined => {
     const indices = item.hints?.parts?.length
       ? item.hints.parts.map((_, index) => index)
       : [undefined];
     if (directAudiobookAvailable(item, settings)) {
-      return indices.map((index) => audioType(item, index === undefined ? undefined : item.hints.parts?.[index]));
+      return indices.map((index) =>
+        audioType(
+          item,
+          index === undefined ? undefined : item.hints.parts?.[index],
+        ),
+      );
     }
     const types = indices.map((index) => release(item, index)?.mime);
-    return types.every((type): type is string => Boolean(type)) ? types : undefined;
+    return types.every((type): type is string => Boolean(type))
+      ? types
+      : undefined;
   };
   return {
-    facets: (kind: BooksKind): Record<string, string[]> => policy.indexers || policy.debrid
-      ? {}
-      : { source: DIRECT_PROVIDERS[kind] },
+    facets: (kind: BooksKind): Record<string, string[]> =>
+      policy.indexers || policy.debrid
+        ? {}
+        : { source: DIRECT_PROVIDERS[kind] },
     audioTypes,
     publications(base: string, kind: BooksKind, items: KindItem[]) {
       const published = items.filter(available);
-      const direct = kind === "books" ? availableBookFiles(published, settings) : new Set<string>();
+      const direct =
+        kind === "books"
+          ? availableBookFiles(published, settings)
+          : new Set<string>();
       return published.flatMap((item) => {
         if (kind === "audiobooks") {
           const audio = audioTypes(item);
-          return audio ? [{ item, document: publication(base, kind, item, { audio }) }] : [];
+          return audio
+            ? [{ item, document: publication(base, kind, item, { audio }) }]
+            : [];
         }
         const ebooks = directBookFiles(item)
           .filter(({ id }) => direct.has(id))
           .map(({ source, index }) => ({ type: source.mime, index }));
         if (ebooks.length) {
-          return [{ item, document: publication(base, kind, item, { ebooks }) }];
+          return [
+            { item, document: publication(base, kind, item, { ebooks }) },
+          ];
         }
         const source = release(item);
-        return source ? [{ item, document: publication(base, kind, item, { ebooks: [{ type: source.mime }] }) }] : [];
+        return source
+          ? [
+              {
+                item,
+                document: publication(base, kind, item, {
+                  ebooks: [{ type: source.mime }],
+                }),
+              },
+            ]
+          : [];
       });
     },
   };
@@ -222,10 +257,12 @@ function catalogRoot(base: string): PluginResponse {
   return feed(base, base, strings["opds.title"], {
     navigation: [
       ...kinds.map((kind) => navigation(`${base}/${kind}`, KIND_TITLES[kind])),
-      ...(kinds.length ? [
-        navigation(base + "/new", strings["opds.new"]),
-        navigation(base + "/authors", strings["tab.authors"]),
-      ] : []),
+      ...(kinds.length
+        ? [
+            navigation(base + "/new", strings["opds.new"]),
+            navigation(base + "/authors", strings["tab.authors"]),
+          ]
+        : []),
     ],
   });
 }
@@ -289,8 +326,8 @@ function catalogList(
       : undefined,
   };
   if (mode === "authors") {
-    const names = [...new Set(items.flatMap(({ item }) => authors(item)))].sort((a, b) =>
-      a.localeCompare(b),
+    const names = [...new Set(items.flatMap(({ item }) => authors(item)))].sort(
+      (a, b) => a.localeCompare(b),
     );
     return feed(
       base,
@@ -348,7 +385,8 @@ function search(req: PluginRequest, base: string): PluginResponse {
       limit: Math.min(end + 1, SEARCH_LIMIT),
     });
     if (items.length > end) hasMore = true;
-    return lookup.publications(base, kind, items.slice(offset, end))
+    return lookup
+      .publications(base, kind, items.slice(offset, end))
       .map(({ document }) => document);
   });
   const pageUrl = (number: number) =>
@@ -397,7 +435,9 @@ function itemResponse(
     index === undefined
   ) {
     const types = acquisitionLookup().audioTypes(item);
-    return types ? json(200, audiobookManifest(base, item, types), AUDIOBOOK_TYPE) : missing();
+    return types
+      ? json(200, audiobookManifest(base, item, types), AUDIOBOOK_TYPE)
+      : missing();
   }
   return itemBytes(kind, item, action, index) ?? missing();
 }

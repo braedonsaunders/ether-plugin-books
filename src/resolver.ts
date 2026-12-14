@@ -4,7 +4,7 @@
 // other editions with strict W186 #659 explicit file/fileIndex/fileHint targeting.
 
 import { loadPartUrls, loadPreparedSources, storePreparedSources } from "./cache.ts";
-import { resolveDirectBooks } from "./direct-books.ts";
+import { directBookFiles, resolveDirectBooks } from "./direct-books.ts";
 import { fetchLibriVoxById } from "./providers/librivox.ts";
 import {
   buildSearchQueries,
@@ -229,6 +229,7 @@ export function opdsSourcePolicy() {
 function confirmedRelease(
   candidate: SourceCandidate,
   policy: ReturnType<typeof opdsSourcePolicy>,
+  deadline: number,
 ): boolean {
   if (isUsenetOnlyCandidate(candidate)) {
     if (!policy.indexers) return false;
@@ -236,13 +237,16 @@ function confirmedRelease(
       kind: "usenet_check",
       nzbUrl: candidate.nzbUrl,
       candidate,
+      timeoutMs: Math.max(1, deadline - Date.now()),
     })?.candidates?.[0]?.usenetCheck;
     return verdict?.available === true && !verdict.playbackFailed;
   }
-  if (!policy.debrid || !candidate.infoHash) return false;
+  if (!policy.debrid) return false;
+  const hash = candidate.infoHash ?? /[?&]xt=urn:btih:([a-f0-9]{40})(?:&|$)/i.exec(candidate.magnet ?? "")?.[1];
+  if (!hash) return false;
   if (candidate.cached) return true;
-  const checked = availabilityQuery({ kind: "debrid_check", infoHash: candidate.infoHash });
-  if (!checked?.candidates?.some((result) => result.cached && result.infoHash?.toLowerCase() === candidate.infoHash?.toLowerCase())) {
+  const checked = availabilityQuery({ kind: "debrid_check", infoHash: hash });
+  if (!checked?.candidates?.some((result) => result.cached && result.infoHash?.toLowerCase() === hash.toLowerCase())) {
     return false;
   }
   candidate.cached = true;
@@ -260,7 +264,10 @@ export function opdsRelease(
   const key = preparedCacheKey(item, partIndex);
   const prepared = loadPreparedSources<PlayableSource[]>(key);
   for (const source of prepared ?? []) {
-    if (source.release?.candidate && confirmedRelease(source.release.candidate, policy)) return source;
+    const release = source.release;
+    if (release?.candidate && (release.file || release.fileHint) && confirmedRelease(release.candidate, policy, deadline)) {
+      return source;
+    }
     if (Date.now() >= deadline) return undefined;
   }
   if (!policy.indexers || prepared?.length === 0) return undefined;
@@ -281,16 +288,17 @@ export function opdsRelease(
     .sort((a, b) => b.match.score - a.match.score);
   for (const [index, { candidate }] of matching.slice(0, 3).entries()) {
     if (Date.now() >= deadline) break;
-    if (!confirmedRelease(candidate, policy)) continue;
+    if (!confirmedRelease(candidate, policy, deadline) || Date.now() >= deadline) continue;
     const files = candidate.files?.length ? candidate.files : availabilityQuery({
       kind: "release_files",
       infoHash: candidate.infoHash,
       candidate,
+      timeoutMs: Math.max(1, deadline - Date.now()),
     })?.candidates?.[0]?.files;
     if (!files?.length) continue;
     const source = inspectCandidateToPlayable(item, candidate, index, partIndex, files);
     if (source) {
-      storePreparedSources(key, [source, ...(prepared ?? []).filter((other) => other.id !== source.id)], 1800);
+      storePreparedSources(key, [...(prepared ?? []).filter((other) => other.id !== source.id), source], 1800);
       return source;
     }
   }
@@ -404,6 +412,9 @@ export function resolveKindItem(
     : resolveDirectSources(item, settings, req.partIndex);
   if (direct.length > 0) {
     return { sources: direct, ttlSec: 6 * 3600 };
+  }
+  if (item.level === "book" && req.source && directBookFiles(item).some(({ id }) => id === req.source)) {
+    return { sources: [], ttlSec: 60 };
   }
 
   // 2. Check prepared cache (populated by /ether/job/prepare or previous resolve).

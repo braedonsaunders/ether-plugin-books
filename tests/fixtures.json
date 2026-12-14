@@ -1,12 +1,13 @@
 {
   "cases": [
     {
-      "name": "OPDS catalog entry point",
+      "name": "OPDS catalog rejects invalid page numbers",
       "method": "GET",
-      "path": "/ether/v1/frontend/opds/",
-      "wantStatus": 200,
+      "path": "/ether/v1/frontend/opds/books",
+      "query": { "page": "0" },
+      "wantStatus": 400,
       "wantFields": {
-        "metadata": { "title": "Books and audiobooks for reader apps" }
+        "error": { "code": "invalid_page", "message": "Open this list again to find the current page." }
       }
     },
     {
@@ -59,10 +60,11 @@
       }
     },
     {
-      "name": "books resolve direct Standard Ebooks EPUB",
+      "name": "books reject a direct ebook declared as HTML",
       "method": "POST",
       "path": "/ether/v1/kinds/books/resolve",
       "body": {
+        "source": "direct-se-jane-austen-pride-and-prejudice-0",
         "item": {
           "id": "se-jane-austen-pride-and-prejudice",
           "level": "book",
@@ -78,7 +80,7 @@
             "directSources": [
               {
                 "url": "https://standardebooks.org/ebooks/jane-austen/pride-and-prejudice/downloads/jane-austen_pride-and-prejudice.epub",
-                "mime": "application/epub+zip",
+                "mime": "text/html",
                 "format": "epub",
                 "label": "Standard Ebooks EPUB"
               }
@@ -86,7 +88,8 @@
           }
         }
       },
-      "wantStatus": 200
+      "wantStatus": 200,
+      "wantFields": { "sources": [] }
     },
     {
       "name": "audiobooks resolve direct LibriVox multi-part MP3 partIndex 1",

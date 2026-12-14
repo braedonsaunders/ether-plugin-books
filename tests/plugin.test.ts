@@ -31,10 +31,12 @@ import { broadSearchCategory } from "../src/resolver.ts";
 import type {
   EtherHttpRequest,
   EtherHttpResponse,
+  KindBrowseRequest,
   KindItem,
   NormalizedEntry,
   SourceCandidate,
   SourceQuery,
+  SourceResult,
 } from "../src/types.ts";
 
 interface MockHostState {
@@ -42,7 +44,8 @@ interface MockHostState {
   settings: Record<string, unknown>;
   secrets: Record<string, string>;
   httpHandler: (req: EtherHttpRequest) => EtherHttpResponse;
-  sourcesHandler: (q: SourceQuery) => SourceCandidate[];
+  sourcesHandler: (q: SourceQuery) => SourceCandidate[] | SourceResult;
+  blobs: Map<string, Buffer>;
   storedItems: Record<string, KindItem[]>;
   logs: string[];
 }
@@ -54,6 +57,7 @@ function installMockHost(overrides?: Partial<MockHostState>): MockHostState {
     secrets: {},
     httpHandler: () => ({ status: 404, body: "" }),
     sourcesHandler: () => [],
+    blobs: new Map(),
     storedItems: {},
     logs: [],
     ...overrides,
@@ -83,16 +87,50 @@ function installMockHost(overrides?: Partial<MockHostState>): MockHostState {
     },
     settings: { get: () => state.settings },
     secret: { get: (name: string) => state.secrets[name] ?? null },
-    http: { fetch: (req: EtherHttpRequest) => state.httpHandler(req) },
+    http: {
+      fetch: (req: EtherHttpRequest) => state.httpHandler(req),
+      fetchMany: (reqs: EtherHttpRequest[]) => reqs.map(state.httpHandler),
+      fetchToCache: (req: EtherHttpRequest & { name: string }) => {
+        const response = state.httpHandler(req);
+        const { ref, size } = saveBlob(req.name, response);
+        return { blob: ref, size, status: response.status };
+      },
+    },
+    cache: {
+      put: (_libraryKey: string, name: string, data: Pick<EtherHttpResponse, "body" | "bodyBase64">) =>
+        saveBlob(name, data),
+      read: (ref: string, { offset, length }: { offset: number; length: number }) => {
+        const data = state.blobs.get(ref);
+        if (!data) throw new Error("missing test blob");
+        return { bodyBase64: data.subarray(offset, offset + length).toString("base64") };
+      },
+    },
     sources: {
-      resolve: (q: SourceQuery) => ({ candidates: state.sourcesHandler(q) }),
+      resolve: (q: SourceQuery) => {
+        const result = state.sourcesHandler(q);
+        return Array.isArray(result) ? { candidates: result } : result;
+      },
     },
     kinds: {
       upsert: () => ({ accepted: 0 }),
       delete: () => undefined,
       items: (kind: string) => ({ items: state.storedItems[kind] || [] }),
+      browse: (kind: string, query: KindBrowseRequest) => ({
+        items: (state.storedItems[kind] ?? [])
+          .filter((item) => !query.facets?.source || query.facets.source.includes(String(item.fields.source)))
+          .slice(0, query.limit),
+      }),
+      get: (kind: string, ids: string[]) =>
+        (state.storedItems[kind] ?? []).filter((item) => ids.includes(item.id)),
     },
   };
+
+  function saveBlob(name: string, data: Pick<EtherHttpResponse, "body" | "bodyBase64">) {
+    const ref = "blob:" + name;
+    const bytes = data.bodyBase64 ? Buffer.from(data.bodyBase64, "base64") : Buffer.from(data.body);
+    state.blobs.set(ref, bytes);
+    return { ref, size: bytes.length };
+  }
 
   return state;
 }
@@ -165,6 +203,142 @@ describe("Standard Ebooks Atom parser", () => {
     assert.ok(entries[0].genres.includes("Science fiction"));
     assert.ok(entries[0].genres.includes("Horror"));
     assert.ok(entries[0].curated.includes("Free classics"));
+  });
+});
+
+describe("Reader app acquisition and visibility", () => {
+  const path = "/ebooks/mary-shelley/frankenstein/downloads/mary-shelley_frankenstein.epub";
+  const url = "https://standardebooks.org" + path;
+  const signedPath = `${path}?download-token=1797265980.${"a".repeat(64)}`;
+  const interstitial = {
+    status: 200,
+    headers: { "Content-Type": "application/xhtml+xml" },
+    body: `<html><head><meta content="0; url=${signedPath}" http-equiv="refresh"/></head></html>`,
+  };
+  const zip = Buffer.from([0x50, 0x4b, 3, 4, 0xff, 0]);
+  const book = (directUrl?: string) => entryToKindItem({
+    kind: "books",
+    source: directUrl ? "standard-ebooks" : "openlibrary",
+    sourceId: directUrl ? "se-frankenstein" : "ol-dune",
+    title: directUrl ? "Frankenstein" : "Dune",
+    authors: [{ name: directUrl ? "Mary Shelley" : "Frank Herbert" }],
+    genres: [],
+    curated: [],
+    format: "epub",
+    directSources: directUrl ? [{ url: directUrl, format: "epub", mime: "application/epub+zip" }] : undefined,
+  });
+  const audiobook = (direct: boolean) => entryToKindItem({
+    kind: "audiobooks",
+    source: direct ? "librivox" : "audible",
+    sourceId: direct ? "lv-1" : "aud-2",
+    title: direct ? "Short Fiction" : "Metadata Only",
+    authors: [{ name: "Various authors" }],
+    genres: [],
+    curated: [],
+    parts: direct ? [{ name: "First chapter", mime: "audio/mpeg", durationSec: 120 }] : undefined,
+    partUrls: direct ? ["https://archive.org/download/short-fiction/01.mp3"] : undefined,
+  });
+  const feed = (path: string) => handle({ method: "GET", path: "/ether/v1/frontend/opds" + path });
+  const resolve = (item: KindItem) => handle({
+    method: "POST",
+    path: "/ether/v1/kinds/books/resolve",
+    body: JSON.stringify({ item, libraryKey: "pk-ether-books-books" }),
+  });
+
+  it("follows Standard Ebooks' public refresh, verifies the blob, and reuses those bytes", () => {
+    const requests: EtherHttpRequest[] = [];
+    const state = installMockHost({
+      httpHandler(req) {
+        requests.push(req);
+        if (req.url === url + "?source=feed") return interstitial;
+        assert.equal(req.url, "https://standardebooks.org" + signedPath);
+        return {
+          status: req.headers?.Range ? 206 : 200,
+          headers: { "Content-Type": "application/epub+zip", "Content-Range": "bytes 0-5/6" },
+          body: "",
+          bodyBase64: zip.toString("base64"),
+        };
+      },
+    });
+    const item = book(url + "?source=feed");
+    const first = resolve(item);
+    const { sources } = first.body as { sources: Array<{ id: string; blobRef: string }> };
+    assert.equal(sources[0].id, "direct-se-frankenstein-0");
+    assert.deepEqual(state.blobs.get(sources[0].blobRef), zip);
+    assert.deepEqual(resolve(item).body, first.body);
+    assert.equal(requests.length, 3);
+  });
+
+  it("rejects HTML labeled as EPUB, including a replacement after a good range probe", () => {
+    const bogus = { status: 200, headers: { "Content-Type": "application/epub+zip" }, body: "<html>Download</html>" };
+    const state = installMockHost({ httpHandler: () => bogus });
+    const item = book("https://www.gutenberg.org/example.epub");
+    assert.deepEqual((resolve(item).body as { sources: unknown[] }).sources, []);
+    state.storedItems.books = [item];
+    assert.equal("publications" in (feed("/books").body as object), false);
+
+    state.httpHandler = (req) => req.headers?.Range
+      ? { ...bogus, status: 206, headers: { ...bogus.headers, "Content-Range": "bytes 0-5/6" }, body: "", bodyBase64: zip.toString("base64") }
+      : bogus;
+    assert.deepEqual((resolve(item).body as { sources: unknown[] }).sources, []);
+  });
+
+  it("hides unshared library links on the root and both navigation pages", () => {
+    const state = installMockHost();
+    state.storedItems.audiobooks = [audiobook(true)];
+    for (const path of ["/", "/new", "/authors"]) {
+      const response = feed(path);
+      assert.equal(response.status, 200);
+      const { metadata, navigation } = response.body as {
+        metadata: { title: string };
+        navigation: Array<{ href: string }>;
+      };
+      if (path === "/") assert.equal(metadata.title, "Books and audiobooks for reader apps");
+      assert.ok(navigation.some(({ href }) => href.endsWith("/audiobooks")));
+      assert.ok(navigation.every(({ href }) => !href.endsWith("/books")));
+    }
+  });
+
+  it("publishes direct files and omits metadata-only titles without configured sources", () => {
+    const state = installMockHost({ httpHandler: () => interstitial });
+    state.storedItems.books = [book(), book(url)];
+    state.storedItems.audiobooks = [audiobook(false), audiobook(true)];
+    const result = handle({
+      method: "GET",
+      path: "/ether/v1/frontend/opds/search",
+      query: { query: ["test"] },
+    });
+    assert.equal(result.status, 200);
+    const { publications } = result.body as {
+      publications: Array<{ metadata: { title: string }; links: Array<{ href: string }> }>;
+    };
+    assert.deepEqual(publications.map(({ metadata }) => metadata.title), ["Frankenstein", "Short Fiction"]);
+    assert.ok(publications[0].links[0].href.endsWith("/file/0"));
+    assert.ok(publications[1].links[0].href.endsWith("/manifest.json"));
+    assert.equal(feed("/items/audiobooks/aud-2/manifest.json").status, 404);
+  });
+
+  it("includes a matching release when the host confirms debrid availability", () => {
+    const hash = "a".repeat(40);
+    const state = installMockHost({
+      sourcesHandler(q) {
+        if (q.kind === "indexers") return { indexers: [{ indexerId: "books" }] };
+        if (q.kind === "debrid") return { enabled: true };
+        if (q.kind === "debrid_check") return [{ infoHash: hash, cached: true }];
+        if (q.kind === "indexer_search") {
+          return [{
+            title: "Frank Herbert - Dune EPUB",
+            infoHash: hash,
+            files: [{ index: 0, path: "Frank Herbert - Dune.epub", size: 458752 }],
+          }];
+        }
+        return [];
+      },
+    });
+    state.storedItems.books = [book()];
+    const { publications } = feed("/books").body as { publications: Array<{ links: Array<{ href: string }> }> };
+    assert.equal(publications.length, 1);
+    assert.ok(publications[0].links[0].href.endsWith("/ol-dune/file"));
   });
 });
 
