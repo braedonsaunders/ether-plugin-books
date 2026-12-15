@@ -215,6 +215,41 @@ function flipLastFirst(name: string): string {
   return name.trim();
 }
 
+function mapGutendexBook(b: GutendexBook): NormalizedEntry | null {
+  if (!b?.id || !b.title) return null;
+  const formats = b.formats || {};
+  const epubUrl =
+    safeHttpsUrl(formats["application/epub+zip"]) ||
+    safeHttpsUrl(
+      Object.entries(formats).find(([k]) => k.toLowerCase().includes("epub"))?.[1],
+    );
+  const coverUrl = safeHttpsUrl(formats["image/jpeg"]);
+  const authors: PersonCredit[] = (b.authors || [])
+    .map((a) => (a.name ? flipLastFirst(a.name) : ""))
+    .filter(Boolean)
+    .map((name) => ({ name, role: "Author" }));
+  const rawSubjects = [...(b.subjects || []), ...(b.bookshelves || []), "Classics"];
+  const genres = dedupeStrings(["Classics", ...canonicalizeGenres(rawSubjects, 5)], 6);
+  const directSources: BookDirectSource[] = epubUrl
+    ? [{ url: epubUrl, mime: "application/epub+zip", format: "epub", label: "Project Gutenberg EPUB" }]
+    : [];
+  return {
+    kind: "books",
+    source: "gutenberg",
+    sourceId: stableExternalId("gutenberg", String(b.id)),
+    title: b.title.trim(),
+    rating: b.download_count && b.download_count > 5000 ? 8.2 : 7.8,
+    authors: authors.length > 0 ? authors : [{ name: "Various authors", role: "Author" }],
+    genres,
+    curated: ["Free classics"],
+    publisher: "Project Gutenberg",
+    format: "epub",
+    language: normalizeLanguage(b.languages?.[0] || "en") || "English",
+    coverUrl,
+    directSources: directSources.length > 0 ? directSources : undefined,
+  };
+}
+
 export function fetchGutendexBooks(
   settings: PluginSettings,
   query = "",
@@ -235,39 +270,99 @@ export function fetchGutendexBooks(
 
   const out: NormalizedEntry[] = [];
   for (const b of data.results) {
-    if (!b.title || out.length >= limit) continue;
-    const formats = b.formats || {};
-    const epubUrl =
-      safeHttpsUrl(formats["application/epub+zip"]) ||
-      safeHttpsUrl(
-        Object.entries(formats).find(([k]) => k.toLowerCase().includes("epub"))?.[1],
-      );
-    const coverUrl = safeHttpsUrl(formats["image/jpeg"]);
-    const authors: PersonCredit[] = (b.authors || [])
-      .map((a) => (a.name ? flipLastFirst(a.name) : ""))
-      .filter(Boolean)
-      .map((name) => ({ name, role: "Author" }));
-    const rawSubjects = [...(b.subjects || []), ...(b.bookshelves || []), "Classics"];
-    const genres = dedupeStrings(["Classics", ...canonicalizeGenres(rawSubjects, 5)], 6);
-    const directSources: BookDirectSource[] = epubUrl
-      ? [{ url: epubUrl, mime: "application/epub+zip", format: "epub", label: "Project Gutenberg EPUB" }]
-      : [];
-
-    out.push({
-      kind: "books",
-      source: "gutenberg",
-      sourceId: stableExternalId("gutenberg", String(b.id)),
-      title: b.title.trim(),
-      rating: b.download_count && b.download_count > 5000 ? 8.2 : 7.8,
-      authors: authors.length > 0 ? authors : [{ name: "Various authors", role: "Author" }],
-      genres,
-      curated: ["Free classics"],
-      publisher: "Project Gutenberg",
-      format: "epub",
-      language: normalizeLanguage(b.languages?.[0] || "en") || "English",
-      coverUrl,
-      directSources: directSources.length > 0 ? directSources : undefined,
-    });
+    if (out.length >= limit) break;
+    const mapped = mapGutendexBook(b);
+    if (mapped) out.push(mapped);
   }
   return out;
+}
+
+// Loads one Project Gutenberg book by its ebook number (gutenberg.org/ebooks/<n>).
+export function fetchGutendexById(idOrNum: string, settings: PluginSettings): NormalizedEntry | null {
+  if (!settings.enableGutenberg) return null;
+  const num = idOrNum.replace(/^gutenberg-/, "");
+  if (!/^\d{1,7}$/.test(num)) return null;
+  const data = fetchJson<GutendexResponse>(`${GUTENDEX_BASE}?ids=${num}`, {
+    provider: "gutendex",
+    settings,
+    cacheKey: `gdx:id:${num}`,
+    cacheTtlSec: 24 * 3600,
+  });
+  const book = data?.results?.find((b) => String(b.id) === num);
+  return book ? mapGutendexBook(book) : null;
+}
+
+function metaContent(html: string, property: string): string {
+  const re = new RegExp(`<meta\\s+[^>]*property="${property}"[^>]*>`, "i");
+  const tag = re.exec(html)?.[0];
+  if (!tag) return "";
+  return decodeXmlEntities(/content="([^"]*)"/i.exec(tag)?.[1] || "").trim();
+}
+
+// Builds a Standard Ebooks entry from the book's own page
+// (standardebooks.org/ebooks/<author>/<title>[/<translator>]). The public feed
+// only lists new releases, and the full feeds need a Patrons Circle login, so
+// the page is the one public by-slug source. The id matches the feed's.
+export function parseStandardEbookPage(html: string, slug: string): NormalizedEntry | null {
+  if (!html) return null;
+  const titleRaw = /<h1[^>]*property="schema:name"[^>]*>([\s\S]*?)<\/h1>/i.exec(html)?.[1] || "";
+  const title = decodeXmlEntities(titleRaw.replace(/<[^>]+>/g, "")).trim();
+  if (!title) return null;
+  const authors: PersonCredit[] = [];
+  const authorRe = /property="schema:author"[^>]*>\s*<span[^>]*property="schema:name"[^>]*>([^<]+)<\/span>/gi;
+  let am: RegExpExecArray | null;
+  while ((am = authorRe.exec(html)) !== null) {
+    const name = decodeXmlEntities(am[1]).trim();
+    if (name && !authors.some((a) => a.name === name)) authors.push({ name, role: "Author" });
+  }
+  const descBlock = /<div[^>]*property="schema:description"[^>]*>([\s\S]*?)<\/div>/i.exec(html)?.[1];
+  const summary = clampSummary(descBlock || metaContent(html, "schema:abstract"));
+  const subjects: string[] = ["Classics"];
+  const subjRe = /<a href="\/subjects\/[^"]+">([^<]+)<\/a>/gi;
+  let sm: RegExpExecArray | null;
+  while ((sm = subjRe.exec(html)) !== null) subjects.push(decodeXmlEntities(sm[1]));
+  const genres = dedupeStrings(["Classics", ...canonicalizeGenres(subjects, 5)], 6);
+  const base = `https://standardebooks.org/ebooks/${slug}`;
+  const coverUrl = safeHttpsUrl(metaContent(html, "schema:image")) || safeHttpsUrl(metaContent(html, "og:image"));
+  const epubs: string[] = [];
+  const epubRe = /href="([^"]+\.epub)"/gi;
+  let em: RegExpExecArray | null;
+  while ((em = epubRe.exec(html)) !== null) {
+    const href = em[1].startsWith("/") ? `https://standardebooks.org${em[1]}` : em[1];
+    const safe = safeHttpsUrl(href);
+    if (safe && safe.startsWith(`${base}/downloads/`)) epubs.push(safe);
+  }
+  const epub =
+    epubs.find((u) => !u.includes("_advanced.epub") && !u.endsWith(".kepub.epub")) || epubs[0];
+  return {
+    kind: "books",
+    source: "standard-ebooks",
+    sourceId: stableExternalId("se", slug),
+    title,
+    summary,
+    rating: 8.5,
+    authors: authors.length > 0 ? authors : [{ name: "Various authors", role: "Author" }],
+    genres,
+    curated: ["Free classics"],
+    publisher: "Standard Ebooks",
+    format: "epub",
+    language: normalizeLanguage((metaContent(html, "schema:inLanguage") || "en").slice(0, 2)) || "English",
+    coverUrl,
+    directSources: epub
+      ? [{ url: epub, mime: "application/epub+zip", format: "epub", label: "Standard Ebooks EPUB" }]
+      : undefined,
+  };
+}
+
+export function fetchStandardEbookBySlug(slug: string, settings: PluginSettings): NormalizedEntry | null {
+  if (!settings.enableStandardEbooks) return null;
+  const clean = slug.toLowerCase().replace(/^\/+|\/+$/g, "");
+  if (!/^[a-z0-9][a-z0-9-]*\/[a-z0-9][a-z0-9-]*(?:\/[a-z0-9][a-z0-9_-]*)?$/.test(clean)) return null;
+  const resp = fetchText(`https://standardebooks.org/ebooks/${clean}`, {
+    provider: "standardebooks",
+    settings,
+    headers: { Accept: "text/html, application/xhtml+xml" },
+  });
+  if (!resp || resp.status < 200 || resp.status >= 300 || !resp.body) return null;
+  return parseStandardEbookPage(resp.body, clean);
 }

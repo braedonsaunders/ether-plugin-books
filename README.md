@@ -16,6 +16,7 @@ Ether content plugin providing dedicated **Books** (`media: "book"`) and **Audio
   - Prefers direct public-domain files when available.
   - Searches configured Ether indexers (`7000,7020` for books, `3030` for audiobooks), checks debrid cache, inspects `release_files` to select exact `.epub` / `.cbz` / `.pdf` or `.m4b` / ordered `.mp3` files with explicit `file` / `fileIndex` / `fileHint`, and rejects abridged releases when unabridged editions are requested.
   - Supports `/ether/job/prepare` slow resolution when deep file inspection exceeds the 5-second `/resolve` deadline.
+- **Find one exact book from search**: typing an ISBN-10/13, an Open Library work or edition id (`OL…W`, `OL…M`), an Audible ASIN, a page link from Open Library, Audible, Hardcover, LibriVox, Standard Ebooks or Project Gutenberg, or one of the plugin's own item ids returns that one item, which Ether then stores and keeps. Uncached `ol-`, `hc-`/`hca-` and `gutenberg-` ids also open live from their provider.
 - **Incremental sync (`/changes`) & live facet expansion (`/expand`)**:
   - Keeps searched, expanded, and read/listened titles alive across syncs and hydrates full author, narrator, series, and genre catalogs on demand.
 

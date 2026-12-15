@@ -1052,3 +1052,45 @@ export function hydrateOpenLibraryWork(
     coverUrl: olCoverUrl(data.covers?.[0]),
   };
 }
+
+// Exact lookup of one work by ISBN, work id (OL…W) or edition id (OL…M, which
+// Open Library's search index folds into its work). Uses the same search index
+// and mapping as text search, so the item matches what a text search returns.
+export function lookupOpenLibrary(
+  by: { isbn?: string; workId?: string; editionId?: string },
+  settings: PluginSettings,
+): NormalizedEntry | null {
+  if (!settings.enableOpenLibrary) return null;
+  let q = "";
+  if (by.workId && /^OL\d+W$/i.test(by.workId)) q = `key:"/works/${by.workId.toUpperCase()}"`;
+  else if (by.editionId && /^OL\d+M$/i.test(by.editionId)) q = `edition_key:${by.editionId.toUpperCase()}`;
+  else if (by.isbn && /^(?:\d{9}[\dX]|\d{13})$/.test(by.isbn)) q = `isbn:${by.isbn}`;
+  if (!q) return null;
+  const params: Record<string, string | number | undefined> = {
+    q,
+    limit: 1,
+    fields: SEARCH_FIELDS,
+  };
+  if (settings.language === "en") params.lang = "en";
+  const qs = encodeQuery(params);
+  const data = fetchJson<OpenLibrarySearchResponse>(`${OL_BASE}/search.json?${qs}`, {
+    provider: "openlibrary",
+    settings,
+    cacheKey: `ol:id1:${qs}`,
+    cacheTtlSec: 24 * 3600,
+  });
+  const doc = data?.docs?.[0];
+  if (!doc) return null;
+  const entry = mapSearchDoc(doc, [], [], [], settings.language);
+  if (!entry) return null;
+  if (by.isbn) {
+    // Keep the edition the person asked for, so release matching searches its ISBN.
+    if (by.isbn.length === 13) {
+      entry.isbn13 = by.isbn;
+      entry.isbn = by.isbn;
+    } else {
+      entry.isbn = by.isbn;
+    }
+  }
+  return entry;
+}

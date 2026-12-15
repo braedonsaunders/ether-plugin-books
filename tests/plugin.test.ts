@@ -28,6 +28,8 @@ import {
 import { entryToKindItem, mergeEntries, reconcileStoredCatalog } from "../src/curated.ts";
 import { handle } from "../src/plugin.ts";
 import { broadSearchCategory } from "../src/resolver.ts";
+import { isValidIsbn, parseBookQuery } from "../src/lookup.ts";
+import { parseStandardEbookPage } from "../src/providers/standardebooks.ts";
 import type {
   EtherHttpRequest,
   EtherHttpResponse,
@@ -2105,5 +2107,319 @@ describe("bracketed series titles and broad category fallback", () => {
     assert.equal(second.pending, undefined);
     assert.equal(second.sources.length, 0);
     assert.equal(searchCount, before, "no new indexer searches while the miss is remembered");
+  });
+});
+
+describe("exact lookups by ISBN, upstream id and page link", () => {
+  const refOf = (q: string) => parseBookQuery(q)?.ref;
+
+  it("recognises ISBN-10 and ISBN-13 with or without hyphens and checks the check digit", () => {
+    assert.equal(isValidIsbn("0140328726"), true);
+    assert.equal(isValidIsbn("9780140328721"), true);
+    assert.equal(isValidIsbn("080442957X"), true);
+    assert.equal(isValidIsbn("9780140328722"), false);
+    assert.deepEqual(refOf("978-0-14-032872-1"), { type: "isbn", isbn: "9780140328721" });
+    assert.deepEqual(refOf("ISBN: 0-14-032872-6"), { type: "isbn", isbn: "0140328726" });
+    assert.deepEqual(refOf("isbn 080442957x"), { type: "isbn", isbn: "080442957X" });
+    assert.equal(parseBookQuery("9780140328722"), null, "bad check digit stays free text");
+    assert.equal(parseBookQuery("1984"), null);
+    assert.equal(parseBookQuery("Fantastic Mr Fox"), null);
+  });
+
+  it("recognises Open Library work, edition and ISBN links and bare ids", () => {
+    assert.deepEqual(refOf("OL45804W"), { type: "ol-work", id: "OL45804W" });
+    assert.deepEqual(refOf("ol7353617m"), { type: "ol-edition", id: "OL7353617M" });
+    assert.deepEqual(refOf("https://openlibrary.org/works/OL45804W/Fantastic_Mr_Fox"), {
+      type: "ol-work",
+      id: "OL45804W",
+    });
+    assert.deepEqual(refOf("openlibrary.org/books/OL7353617M/Fantastic_Mr._Fox"), {
+      type: "ol-edition",
+      id: "OL7353617M",
+    });
+    assert.deepEqual(refOf("https://openlibrary.org/isbn/9780140328721"), {
+      type: "isbn",
+      isbn: "9780140328721",
+    });
+    assert.equal(parseBookQuery("https://openlibrary.org/authors/OL34184A/Roald_Dahl"), null);
+  });
+
+  it("recognises Audible ASINs and product links on any marketplace", () => {
+    assert.deepEqual(refOf("B08G9PRS1K"), { type: "asin", asin: "B08G9PRS1K" });
+    assert.deepEqual(refOf("b08g9prs1k"), { type: "asin", asin: "B08G9PRS1K" });
+    const us = parseBookQuery("https://www.audible.com/pd/Project-Hail-Mary-Audiobook/B08G9PRS1K?source_code=X");
+    assert.deepEqual(us?.ref, { type: "asin", asin: "B08G9PRS1K" });
+    assert.equal(us?.fallbackText, "Project Hail Mary");
+    assert.equal(us?.isLink, true);
+    assert.deepEqual(refOf("https://www.audible.co.uk/pd/B08G9PRS1K"), { type: "asin", asin: "B08G9PRS1K" });
+    assert.deepEqual(refOf("https://www.audible.de/pd/Der-Astronaut-Hoerbuch/B08XQ3Y6W1"), {
+      type: "asin",
+      asin: "B08XQ3Y6W1",
+    });
+  });
+
+  it("recognises Hardcover, LibriVox, Standard Ebooks and Gutenberg links", () => {
+    const hc = parseBookQuery("https://hardcover.app/books/project-hail-mary/editions/30405283");
+    assert.deepEqual(hc?.ref, { type: "hardcover-slug", slug: "project-hail-mary" });
+    assert.equal(hc?.fallbackText, "project hail mary");
+    const lv = parseBookQuery("https://librivox.org/pride-and-prejudice-v-4-by-jane-austen/");
+    assert.deepEqual(lv?.ref, { type: "librivox-slug", slug: "pride-and-prejudice-v-4-by-jane-austen" });
+    assert.equal(lv?.fallbackText, "pride and prejudice");
+    assert.deepEqual(refOf("https://librivox.org/api/feed/audiobooks/?id=253&format=json"), {
+      type: "librivox-id",
+      id: "253",
+    });
+    assert.equal(parseBookQuery("https://librivox.org/search/"), null);
+    assert.deepEqual(refOf("https://standardebooks.org/ebooks/jane-austen/pride-and-prejudice"), {
+      type: "standard-ebooks",
+      slug: "jane-austen/pride-and-prejudice",
+    });
+    assert.deepEqual(
+      refOf("https://standardebooks.org/ebooks/leo-tolstoy/war-and-peace/louise-maude_aylmer-maude/text/single-page"),
+      { type: "standard-ebooks", slug: "leo-tolstoy/war-and-peace/louise-maude_aylmer-maude" },
+    );
+    assert.deepEqual(
+      refOf("https://standardebooks.org/ebooks/jane-austen/emma/downloads/jane-austen_emma.epub"),
+      { type: "standard-ebooks", slug: "jane-austen/emma" },
+    );
+    assert.deepEqual(refOf("https://www.gutenberg.org/ebooks/1342"), { type: "gutenberg", id: "1342" });
+    assert.deepEqual(refOf("gutenberg.org/cache/epub/1342/pg1342-images.html"), { type: "gutenberg", id: "1342" });
+    assert.equal(parseBookQuery("https://example.com/books/1"), null);
+  });
+
+  it("recognises the plugin's own ids and which kind they belong to", () => {
+    assert.deepEqual(refOf("ol-OL45804W"), { type: "item", id: "ol-OL45804W", kind: "books" });
+    assert.deepEqual(refOf("hc-12345"), { type: "item", id: "hc-12345", kind: "books" });
+    assert.deepEqual(refOf("hca-12345"), { type: "item", id: "hca-12345", kind: "audiobooks" });
+    assert.deepEqual(refOf("aud-B08G9PRS1K"), { type: "item", id: "aud-B08G9PRS1K", kind: "audiobooks" });
+    assert.deepEqual(refOf("lv-253"), { type: "item", id: "lv-253", kind: "audiobooks" });
+    assert.deepEqual(refOf("gutenberg-1342"), { type: "item", id: "gutenberg-1342", kind: "books" });
+    assert.deepEqual(refOf("se-jane-austen-pride-and-prejudice"), {
+      type: "item",
+      id: "se-jane-austen-pride-and-prejudice",
+      kind: "books",
+    });
+  });
+
+  const olDoc = {
+    key: "/works/OL45804W",
+    title: "Fantastic Mr Fox",
+    author_name: ["Roald Dahl"],
+    author_key: ["OL34184A"],
+    first_publish_year: 1970,
+    cover_i: 6498519,
+    subject: ["Foxes", "Juvenile fiction"],
+    language: ["eng"],
+  };
+
+  it("answers an ISBN search with the exact Open Library work and nothing else", () => {
+    const urls: string[] = [];
+    installMockHost({
+      settings: { enable_standard_ebooks: false },
+      httpHandler: (req) => {
+        urls.push(req.url);
+        if (req.url.includes("openlibrary.org/search.json") && req.url.includes("isbn%3A9780140328721")) {
+          return { status: 200, body: JSON.stringify({ docs: [olDoc] }) };
+        }
+        return { status: 404, body: "" };
+      },
+    });
+    const resp = handle({
+      method: "POST",
+      path: "/ether/v1/kinds/books/search",
+      body: JSON.stringify({ query: "978-0-14-032872-1" }),
+    });
+    assert.equal(resp.status, 200);
+    const items = (resp.body as { items: KindItem[] }).items;
+    assert.equal(items.length, 1);
+    assert.equal(items[0].id, "ol-OL45804W");
+    assert.equal(items[0].fields.isbn, "9780140328721");
+    assert.equal(urls.length, 1, "no free-text fan-out after an exact hit");
+
+    // The stored snapshot now answers items/{id}.
+    const detail = handle({ method: "GET", path: "/ether/v1/kinds/books/items/ol-OL45804W" });
+    assert.equal(detail.status, 200);
+    assert.equal(urls.length, 1);
+  });
+
+  it("answers an Open Library edition link in Books, and nothing in Audiobooks", () => {
+    const urls: string[] = [];
+    installMockHost({
+      settings: { enable_standard_ebooks: false },
+      httpHandler: (req) => {
+        urls.push(req.url);
+        if (req.url.includes("edition_key%3AOL7353617M")) {
+          return { status: 200, body: JSON.stringify({ docs: [olDoc] }) };
+        }
+        return { status: 404, body: "" };
+      },
+    });
+    const link = "https://openlibrary.org/books/OL7353617M/Fantastic_Mr._Fox";
+    const books = handle({ method: "POST", path: "/ether/v1/kinds/books/search", body: JSON.stringify({ query: link }) });
+    assert.deepEqual((books.body as { items: KindItem[] }).items.map((i) => i.id), ["ol-OL45804W"]);
+    const before = urls.length;
+    const audio = handle({ method: "POST", path: "/ether/v1/kinds/audiobooks/search", body: JSON.stringify({ query: link }) });
+    assert.deepEqual((audio.body as { items: KindItem[] }).items, []);
+    assert.equal(urls.length, before, "an Open Library link is not searched in Audiobooks");
+  });
+
+  it("answers an Audible link with that ASIN, and searches its title words when the ASIN is unknown", () => {
+    const urls: string[] = [];
+    installMockHost({
+      httpHandler: (req) => {
+        urls.push(req.url);
+        if (req.url.includes("api.audible.com/1.0/catalog/products/B08G9PRS1K")) {
+          return {
+            status: 200,
+            body: JSON.stringify({
+              product: {
+                asin: "B08G9PRS1K",
+                title: "Project Hail Mary",
+                authors: [{ name: "Andy Weir" }],
+                narrators: [{ name: "Ray Porter" }],
+                runtime_length_min: 970,
+                language: "english",
+                content_delivery_type: "SinglePartBook",
+                format_type: "unabridged",
+                release_date: "2021-05-04",
+                product_images: { "500": "https://m.media-amazon.com/images/I/x.jpg" },
+              },
+            }),
+          };
+        }
+        return { status: 404, body: "" };
+      },
+    });
+    const hit = handle({
+      method: "POST",
+      path: "/ether/v1/kinds/audiobooks/search",
+      body: JSON.stringify({ query: "https://www.audible.com/pd/Project-Hail-Mary-Audiobook/B08G9PRS1K" }),
+    });
+    const items = (hit.body as { items: KindItem[] }).items;
+    assert.equal(items.length, 1);
+    assert.equal(items[0].id, "aud-B08G9PRS1K");
+
+    urls.length = 0;
+    handle({
+      method: "POST",
+      path: "/ether/v1/kinds/audiobooks/search",
+      body: JSON.stringify({ query: "https://www.audible.com/pd/Some-Other-Book-Audiobook/B0AAAAAAA1" }),
+    });
+    assert.ok(urls.some((u) => u.includes("products/B0AAAAAAA1")));
+    assert.ok(
+      urls.some((u) => u.includes("keywords=Some%20Other%20Book")),
+      "falls back to a text search on the link's title words",
+    );
+    assert.ok(!urls.some((u) => u.includes("audible.com%2Fpd")), "never searches the raw link");
+  });
+
+  it("falls back to free-text search when a bare ISBN is not found", () => {
+    const urls: string[] = [];
+    installMockHost({
+      settings: { enable_standard_ebooks: false },
+      httpHandler: (req) => {
+        urls.push(req.url);
+        return { status: 200, body: JSON.stringify({ docs: [] }) };
+      },
+    });
+    handle({ method: "POST", path: "/ether/v1/kinds/books/search", body: JSON.stringify({ query: "9780140328721" }) });
+    assert.ok(urls.some((u) => u.includes("q=isbn%3A9780140328721")));
+    assert.ok(urls.some((u) => u.includes("q=9780140328721")), "then the normal text search");
+  });
+
+  it("opens never-synced Hardcover and Gutenberg ids live from their providers", () => {
+    const bodies: string[] = [];
+    installMockHost({
+      secrets: { hardcover_token: "test" },
+      settings: { enable_gutenberg: true },
+      httpHandler: (req) => {
+        if (req.url.includes("api.hardcover.app")) {
+          bodies.push(req.body || "");
+          return {
+            status: 200,
+            body: JSON.stringify({
+              data: {
+                books: [
+                  {
+                    id: 4242,
+                    title: "Project Hail Mary",
+                    audio_seconds: 58000,
+                    contributions: [{ author: { name: "Andy Weir" } }],
+                  },
+                ],
+              },
+            }),
+          };
+        }
+        if (req.url.includes("gutendex.com/books/?ids=1342")) {
+          return {
+            status: 200,
+            body: JSON.stringify({
+              results: [
+                {
+                  id: 1342,
+                  title: "Pride and Prejudice",
+                  authors: [{ name: "Austen, Jane" }],
+                  languages: ["en"],
+                  formats: { "application/epub+zip": "https://www.gutenberg.org/ebooks/1342.epub3.images" },
+                },
+              ],
+            }),
+          };
+        }
+        return { status: 404, body: "" };
+      },
+    });
+    const hc = handle({ method: "GET", path: "/ether/v1/kinds/books/items/hc-4242" });
+    assert.equal(hc.status, 200);
+    assert.equal((hc.body as KindItem).id, "hc-4242");
+    assert.ok(bodies[0].includes("id: { _eq: 4242 }"));
+    const hca = handle({ method: "GET", path: "/ether/v1/kinds/audiobooks/items/hca-4242" });
+    assert.equal((hca.body as KindItem).id, "hca-4242");
+    const wrongKind = handle({ method: "GET", path: "/ether/v1/kinds/audiobooks/items/hc-4242" });
+    assert.equal(wrongKind.status, 404);
+    const gut = handle({ method: "GET", path: "/ether/v1/kinds/books/items/gutenberg-1342" });
+    assert.equal(gut.status, 200);
+    const gutItem = gut.body as KindItem;
+    assert.equal(gutItem.title, "Pride and Prejudice");
+    assert.deepEqual(gutItem.fields.authors, [{ name: "Jane Austen", role: "Author" }]);
+  });
+
+  it("opens a never-synced Open Library work id live", () => {
+    installMockHost({
+      httpHandler: (req) =>
+        req.url.includes("key%3A%22%2Fworks%2FOL45804W%22")
+          ? { status: 200, body: JSON.stringify({ docs: [olDoc] }) }
+          : { status: 404, body: "" },
+    });
+    const resp = handle({ method: "GET", path: "/ether/v1/kinds/books/items/ol-OL45804W" });
+    assert.equal(resp.status, 200);
+    assert.equal((resp.body as KindItem).title, "Fantastic Mr Fox");
+  });
+
+  it("builds a Standard Ebooks entry from the book page with the feed's id", () => {
+    const html = `<html><head>
+      <meta content="https://standardebooks.org/ebooks/jane-austen/pride-and-prejudice/downloads/cover.jpg" property="og:image"/>
+      <meta property="schema:abstract" content="A Regency-era novel of manners."/>
+      <meta property="schema:inLanguage" content="en-GB"/></head><body>
+      <h1 property="schema:name">Pride and Prejudice</h1>
+      <a property="schema:author" typeof="schema:Person" href="/ebooks/jane-austen">
+        <span property="schema:name">Jane Austen</span></a>
+      <a href="/subjects/fiction">Fiction</a>
+      <div property="schema:description"><p>The tale of five unmarried sisters.</p></div>
+      <a href="/ebooks/jane-austen/pride-and-prejudice/downloads/jane-austen_pride-and-prejudice.kepub.epub">k</a>
+      <a href="/ebooks/jane-austen/pride-and-prejudice/downloads/jane-austen_pride-and-prejudice.epub">e</a>
+      </body></html>`;
+    const entry = parseStandardEbookPage(html, "jane-austen/pride-and-prejudice");
+    assert.ok(entry);
+    assert.equal(entry.sourceId, stableExternalId("se", "jane-austen/pride-and-prejudice"));
+    assert.equal(entry.title, "Pride and Prejudice");
+    assert.deepEqual(entry.authors, [{ name: "Jane Austen", role: "Author" }]);
+    assert.equal(entry.summary, "The tale of five unmarried sisters.");
+    assert.equal(
+      entry.directSources?.[0].url,
+      "https://standardebooks.org/ebooks/jane-austen/pride-and-prejudice/downloads/jane-austen_pride-and-prejudice.epub",
+    );
+    assert.equal(entry.coverUrl, "https://standardebooks.org/ebooks/jane-austen/pride-and-prejudice/downloads/cover.jpg");
   });
 });

@@ -25,19 +25,28 @@ import {
   shouldDeleteStoredKindItem,
 } from "./hygiene.ts";
 import { fetchAudibleByAsin, fetchAudibleCatalog, searchAudible } from "./providers/audible.ts";
-import { fetchHardcoverCatalog, searchHardcover } from "./providers/hardcover.ts";
+import { type BookRef, parseBookQuery, refKind } from "./lookup.ts";
+import {
+  fetchHardcoverBook,
+  fetchHardcoverCatalog,
+  searchHardcover,
+} from "./providers/hardcover.ts";
 import {
   fetchLibriVoxById,
+  fetchLibriVoxBySlug,
   fetchLibriVoxCatalog,
   searchLibriVox,
 } from "./providers/librivox.ts";
 import {
   fetchOpenLibraryCatalog,
   hydrateOpenLibraryWork,
+  lookupOpenLibrary,
   searchOpenLibrary,
 } from "./providers/openlibrary.ts";
 import {
   fetchGutendexBooks,
+  fetchGutendexById,
+  fetchStandardEbookBySlug,
   fetchStandardEbooks,
   searchStandardEbooks,
 } from "./providers/standardebooks.ts";
@@ -420,14 +429,97 @@ function mergeWithExistingSnapshot(kind: "books" | "audiobooks", item: KindItem)
   return next;
 }
 
+function entryToStoredItem(kind: "books" | "audiobooks", entry: NormalizedEntry): KindItem {
+  const item = mergeWithExistingSnapshot(
+    kind,
+    entryToKindItem({ ...entry, series: canonicalizeSeriesName(entry.series) }),
+  );
+  storeItemSnapshot(kind, item);
+  return item;
+}
+
+function withAudio(entry: NormalizedEntry | null): NormalizedEntry | null {
+  return entry && entry.durationSec && entry.durationSec > 0 ? entry : null;
+}
+
+// Resolves a recognised ISBN, upstream id or page link to the one item it names
+// in this kind, or null when it names nothing here.
+export function resolveBookRef(
+  kind: "books" | "audiobooks",
+  ref: BookRef,
+  settings: PluginSettings,
+): KindItem | null {
+  const target = refKind(ref);
+  if (target !== "both" && target !== kind) return null;
+  let entry: NormalizedEntry | null = null;
+  switch (ref.type) {
+    case "item":
+      return getItemDetail(kind, ref.id, settings);
+    case "ol-work":
+      entry = lookupOpenLibrary({ workId: ref.id }, settings);
+      break;
+    case "ol-edition":
+      entry = lookupOpenLibrary({ editionId: ref.id }, settings);
+      break;
+    case "isbn":
+      if (kind === "books") {
+        entry =
+          lookupOpenLibrary({ isbn: ref.isbn }, settings) ||
+          fetchHardcoverBook("books", { isbn: ref.isbn }, settings);
+      } else {
+        // Audible gives some audiobooks an ISBN-10 as their ASIN.
+        entry =
+          (ref.isbn.length === 10 ? fetchAudibleByAsin(ref.isbn, settings) : null) ||
+          withAudio(fetchHardcoverBook("audiobooks", { isbn: ref.isbn }, settings));
+      }
+      break;
+    case "asin":
+      entry = fetchAudibleByAsin(ref.asin, settings);
+      break;
+    case "hardcover-slug": {
+      const hc = fetchHardcoverBook(kind, { slug: ref.slug }, settings);
+      entry = kind === "audiobooks" ? withAudio(hc) : hc;
+      break;
+    }
+    case "librivox-id":
+      entry = fetchLibriVoxById(`lv-${ref.id}`, settings);
+      break;
+    case "librivox-slug":
+      entry = fetchLibriVoxBySlug(ref.slug, settings);
+      break;
+    case "standard-ebooks":
+      entry = fetchStandardEbookBySlug(ref.slug, settings);
+      break;
+    case "gutenberg":
+      entry = fetchGutendexById(ref.id, settings);
+      break;
+  }
+  if (!entry || entry.kind !== kind) return null;
+  return entryToStoredItem(kind, entry);
+}
+
 export function liveSearchCatalog(
   kind: "books" | "audiobooks",
   query: string,
   settings: PluginSettings,
   limit = 24,
 ): KindItem[] {
-  const q = query.trim();
+  let q = query.trim();
   if (!q) return [];
+
+  // An ISBN, upstream id, page link or own item id names one item: answer with
+  // exactly that item so it is stored and kept. A link that names nothing in
+  // this kind (or cannot be resolved) searches its title words, if it has any.
+  const parsed = parseBookQuery(q);
+  if (parsed) {
+    const target = refKind(parsed.ref);
+    if (target !== "both" && target !== kind) return [];
+    const hit = resolveBookRef(kind, parsed.ref, settings);
+    if (hit) return [hit];
+    if (parsed.fallbackText) q = parsed.fallbackText;
+    else if (parsed.isLink) return [];
+  }
+
   const raw: NormalizedEntry[] = [];
 
   if (kind === "books") {
@@ -994,6 +1086,19 @@ export function getItemDetail(
       storeItemSnapshot(kind, item);
       return item;
     }
+  }
+  if (kind === "books" && /^ol-OL\d+W$/.test(id)) {
+    const entry = lookupOpenLibrary({ workId: id.slice(3) }, settings);
+    if (entry && entry.sourceId === id) return entryToStoredItem(kind, entry);
+  }
+  const hcMatch = /^(hca?)-(\d+)$/.exec(id);
+  if (hcMatch && (hcMatch[1] === "hca") === (kind === "audiobooks")) {
+    const entry = fetchHardcoverBook(kind, { id: hcMatch[2] }, settings);
+    if (entry && entry.sourceId === id) return entryToStoredItem(kind, entry);
+  }
+  if (kind === "books" && /^gutenberg-\d+$/.test(id)) {
+    const entry = fetchGutendexById(id, settings);
+    if (entry && entry.sourceId === id) return entryToStoredItem(kind, entry);
   }
   if (kind === "books" && id.startsWith("se-")) {
     const list = fetchStandardEbooks(settings, 60);

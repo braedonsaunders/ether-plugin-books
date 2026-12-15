@@ -377,6 +377,39 @@ export function searchHardcover(
   return out;
 }
 
+// Exact lookup of one Hardcover book by numeric id, page slug or edition ISBN.
+// Values are validated before they reach the GraphQL where clause.
+export function fetchHardcoverBook(
+  kind: "books" | "audiobooks",
+  by: { id?: string; slug?: string; isbn?: string },
+  settings: PluginSettings,
+): NormalizedEntry | null {
+  if (!settings.hardcoverToken) return null;
+  let where = "";
+  let key = "";
+  if (by.id && /^\d{1,12}$/.test(by.id)) {
+    where = `{ id: { _eq: ${by.id} } }`;
+    key = `id:${by.id}`;
+  } else if (by.slug && /^[a-z0-9][a-z0-9-]{0,200}$/.test(by.slug)) {
+    where = `{ slug: { _eq: "${by.slug}" } }`;
+    key = `slug:${by.slug}`;
+  } else if (by.isbn && /^(?:\d{9}[\dX]|\d{13})$/.test(by.isbn)) {
+    const col = by.isbn.length === 13 ? "isbn_13" : "isbn_10";
+    where = `{ editions: { ${col}: { _eq: "${by.isbn}" } } }`;
+    key = `isbn:${by.isbn}`;
+  }
+  if (!where) return null;
+  const nodes = queryHardcoverBooksWithFallback(
+    where,
+    `{ users_count: desc_nulls_last }`,
+    1,
+    settings,
+    `hc:one:${key}`,
+  );
+  const node = nodes[0];
+  return node ? mapHardcoverBook(node, kind) : null;
+}
+
 export function testHardcoverConnection(settings: PluginSettings): { ok: boolean; note: string } {
   if (!settings.hardcoverToken) {
     return { ok: false, note: "Optional token not configured" };

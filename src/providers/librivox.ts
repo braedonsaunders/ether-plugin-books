@@ -400,3 +400,40 @@ export function fetchLibriVoxById(id: string, settings: PluginSettings): Normali
   const rows = queryLibriVox({ id: numId }, settings, `lv:id:${numId}`);
   return rows[0] || null;
 }
+
+// Finds the LibriVox project behind a librivox.org/<slug>/ page link. The API
+// has no slug lookup, so it lists the projects whose title starts with the
+// slug's title words (ids and page URLs only) and keeps the one whose page URL
+// is the link, then loads that project by id.
+export function fetchLibriVoxBySlug(slug: string, settings: PluginSettings): NormalizedEntry | null {
+  if (!settings.enableLibriVox) return null;
+  const clean = slug.toLowerCase().replace(/^\/+|\/+$/g, "");
+  if (!/^[a-z0-9][a-z0-9-]{1,200}$/.test(clean)) return null;
+  const titleWords = clean
+    .split("-by-")[0]
+    .replace(/-(?:v|version)-?\d+$/, "")
+    .replace(/-+/g, " ")
+    .trim();
+  if (!titleWords) return null;
+  const qs = encodeQuery({
+    format: "json",
+    title: `^${titleWords}`,
+    fields: "{id,url_librivox}",
+    limit: 100,
+  });
+  const data = fetchJson<{ books?: Array<{ id?: string | number; url_librivox?: string }> }>(
+    `${LIBRIVOX_API}?${qs}`,
+    {
+      provider: "librivox",
+      settings,
+      cacheKey: `lv:slug:${clean}`,
+      cacheTtlSec: 24 * 3600,
+    },
+  );
+  const hit = (data?.books || []).find((b) => {
+    const m = /librivox\.org\/([^/?#]+)/i.exec(b.url_librivox || "");
+    return Boolean(m && m[1].toLowerCase() === clean);
+  });
+  if (!hit?.id) return null;
+  return fetchLibriVoxById(`lv-${hit.id}`, settings);
+}
