@@ -990,7 +990,14 @@ export function fetchOpenLibraryCatalog(settings: PluginSettings): NormalizedEnt
 export function searchOpenLibrary(
   query: string,
   settings: PluginSettings,
-  opts?: { limit?: number; author?: string; subject?: string; page?: number },
+  opts?: {
+    limit?: number;
+    author?: string;
+    authorKey?: string;
+    subject?: string;
+    publisher?: string;
+    page?: number;
+  },
 ): NormalizedEntry[] {
   if (!settings.enableOpenLibrary) return [];
   const limit = opts?.limit || 20;
@@ -999,8 +1006,14 @@ export function searchOpenLibrary(
     page: opts?.page && opts.page > 1 ? opts.page : undefined,
     fields: SEARCH_FIELDS,
   };
-  if (opts?.author) {
+  if (opts?.authorKey) {
+    params.q = `author_key:${opts.authorKey}`;
+    params.sort = "editions";
+  } else if (opts?.author) {
     params.author = opts.author;
+    params.sort = "editions";
+  } else if (opts?.publisher) {
+    params.publisher = opts.publisher;
     params.sort = "editions";
   } else if (opts?.subject) {
     params.subject = opts.subject;
@@ -1057,12 +1070,18 @@ export function hydrateOpenLibraryWork(
 // Open Library's search index folds into its work). Uses the same search index
 // and mapping as text search, so the item matches what a text search returns.
 export function lookupOpenLibrary(
-  by: { isbn?: string; workId?: string; editionId?: string },
+  by: {
+    isbn?: string;
+    workId?: string;
+    editionId?: string;
+    key?: { field: "oclc" | "lccn" | "id_goodreads"; value: string };
+  },
   settings: PluginSettings,
 ): NormalizedEntry | null {
   if (!settings.enableOpenLibrary) return null;
   let q = "";
-  if (by.workId && /^OL\d+W$/i.test(by.workId)) q = `key:"/works/${by.workId.toUpperCase()}"`;
+  if (by.key && /^[a-z0-9]{1,16}$/i.test(by.key.value)) q = `${by.key.field}:${by.key.value}`;
+  else if (by.workId && /^OL\d+W$/i.test(by.workId)) q = `key:"/works/${by.workId.toUpperCase()}"`;
   else if (by.editionId && /^OL\d+M$/i.test(by.editionId)) q = `edition_key:${by.editionId.toUpperCase()}`;
   else if (by.isbn && /^(?:\d{9}[\dX]|\d{13})$/.test(by.isbn)) q = `isbn:${by.isbn}`;
   if (!q) return null;
@@ -1093,4 +1112,20 @@ export function lookupOpenLibrary(
     }
   }
   return entry;
+}
+
+// The display name of an Open Library author (OL…A), for searching other
+// providers by name.
+export function fetchOpenLibraryAuthorName(authorId: string, settings: PluginSettings): string | null {
+  if (!settings.enableOpenLibrary) return null;
+  const id = authorId.toUpperCase();
+  if (!/^OL\d+A$/.test(id)) return null;
+  const data = fetchJson<{ name?: string; personal_name?: string }>(`${OL_BASE}/authors/${id}.json`, {
+    provider: "openlibrary",
+    settings,
+    cacheKey: `ol:author:${id}`,
+    cacheTtlSec: 7 * 24 * 3600,
+  });
+  const name = (data?.name || data?.personal_name || "").trim();
+  return name || null;
 }

@@ -2,7 +2,7 @@
 // 1. Standard Ebooks (https://standardebooks.org/feeds/atom/new-releases)
 // 2. Optional Gutendex / Project Gutenberg (https://gutendex.com/books/)
 
-import { fetchJson, fetchText } from "../cache.ts";
+import { cacheGet, cachePut, fetchJson, fetchText } from "../cache.ts";
 import {
   canonicalizeGenres,
   clampSummary,
@@ -365,4 +365,117 @@ export function fetchStandardEbookBySlug(slug: string, settings: PluginSettings)
   });
   if (!resp || resp.status < 200 || resp.status >= 300 || !resp.body) return null;
   return parseStandardEbookPage(resp.body, clean);
+}
+
+// Lists the books on a Standard Ebooks author page
+// (standardebooks.org/ebooks/<author>). Each item keeps the feed's id, cover
+// and the EPUB's fixed download path, so no per-book page fetch is needed.
+export function parseStandardEbooksAuthorPage(html: string, authorSlug: string, limit = 40): NormalizedEntry[] {
+  if (!html) return [];
+  const out: NormalizedEntry[] = [];
+  const seen = new Set<string>();
+  const itemRe = /<li[^>]*typeof="schema:Book"[^>]*about="\/ebooks\/([a-z0-9][a-z0-9_\/-]*)"[^>]*>([\s\S]*?)<\/li>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = itemRe.exec(html)) !== null && out.length < limit) {
+    const slug = m[1].toLowerCase().replace(/\/+$/, "");
+    const parts = slug.split("/");
+    if (parts.length < 2 || parts.length > 3 || parts[0] !== authorSlug || seen.has(slug)) continue;
+    const block = m[2];
+    const title = decodeXmlEntities(
+      /<span[^>]*property="schema:name"[^>]*>([^<]+)<\/span>/i.exec(block)?.[1] || "",
+    ).trim();
+    if (!title) continue;
+    seen.add(slug);
+    const authors: PersonCredit[] = [];
+    const authorRe = /property="schema:author"[\s\S]*?<span[^>]*property="schema:name"[^>]*>([^<]+)<\/span>/gi;
+    let am: RegExpExecArray | null;
+    while ((am = authorRe.exec(block)) !== null) {
+      const name = decodeXmlEntities(am[1]).trim();
+      if (name && !authors.some((a) => a.name === name)) authors.push({ name, role: "Author" });
+    }
+    const img = /<img[^>]*src="([^"]+\.jpg)"/i.exec(block)?.[1];
+    const coverUrl = img
+      ? safeHttpsUrl(img.startsWith("/") ? `https://standardebooks.org${img}` : img)
+      : undefined;
+    const epub = `https://standardebooks.org/ebooks/${slug}/downloads/${parts.join("_")}.epub`;
+    out.push({
+      kind: "books",
+      source: "standard-ebooks",
+      sourceId: stableExternalId("se", slug),
+      title,
+      rating: 8.5,
+      authors: authors.length > 0 ? authors : [{ name: "Various authors", role: "Author" }],
+      genres: ["Classics"],
+      curated: ["Free classics"],
+      publisher: "Standard Ebooks",
+      format: "epub",
+      language: "English",
+      coverUrl,
+      directSources: [{ url: epub, mime: "application/epub+zip", format: "epub", label: "Standard Ebooks EPUB" }],
+    });
+  }
+  return out;
+}
+
+export function fetchStandardEbooksAuthor(authorSlug: string, settings: PluginSettings): NormalizedEntry[] {
+  if (!settings.enableStandardEbooks) return [];
+  const slug = authorSlug.toLowerCase();
+  if (!/^[a-z0-9][a-z0-9-]{0,120}$/.test(slug)) return [];
+  const key = `se:author:${slug}`;
+  const cached = cacheGet<NormalizedEntry[]>(key);
+  if (cached) return cached;
+  const resp = fetchText(`https://standardebooks.org/ebooks/${slug}`, {
+    provider: "standardebooks",
+    settings,
+    headers: { Accept: "text/html, application/xhtml+xml" },
+  });
+  if (!resp || resp.status < 200 || resp.status >= 300 || !resp.body) return [];
+  const entries = parseStandardEbooksAuthorPage(resp.body, slug);
+  cachePut(key, entries, 24 * 3600);
+  return entries;
+}
+
+// Reads the ebook numbers from a Project Gutenberg author page
+// (gutenberg.org/ebooks/author/<n>), which lists them most-downloaded first.
+export function parseGutenbergAuthorPage(html: string, limit = 24): string[] {
+  const ids: string[] = [];
+  const re = /<li class="booklink">[\s\S]*?href="\/ebooks\/(\d{1,7})"/gi;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(html)) !== null && ids.length < limit) {
+    if (!ids.includes(m[1])) ids.push(m[1]);
+  }
+  return ids;
+}
+
+// One Gutenberg author's books, most-downloaded first: the author page for the
+// order, then all of them from Gutendex in one request.
+export function fetchGutenbergAuthorBooks(authorId: string, settings: PluginSettings, limit = 24): NormalizedEntry[] {
+  if (!settings.enableGutenberg || !/^\d{1,7}$/.test(authorId)) return [];
+  const key = `gut:author:${authorId}:${limit}`;
+  let ids = cacheGet<string[]>(key);
+  if (!ids) {
+    const resp = fetchText(`https://www.gutenberg.org/ebooks/author/${authorId}`, {
+      provider: "gutenberg",
+      settings,
+      headers: { Accept: "text/html" },
+    });
+    if (!resp || resp.status < 200 || resp.status >= 300 || !resp.body) return [];
+    ids = parseGutenbergAuthorPage(resp.body, limit);
+    cachePut(key, ids, 24 * 3600);
+  }
+  if (ids.length === 0) return [];
+  const data = fetchJson<GutendexResponse>(`${GUTENDEX_BASE}?ids=${ids.join(",")}`, {
+    provider: "gutendex",
+    settings,
+    cacheKey: `gdx:ids:${ids.join(",")}`,
+    cacheTtlSec: 24 * 3600,
+  });
+  const byId = new Map((data?.results || []).map((b) => [String(b.id), b]));
+  const out: NormalizedEntry[] = [];
+  for (const id of ids) {
+    const book = byId.get(id);
+    const mapped = book ? mapGutendexBook(book) : null;
+    if (mapped) out.push(mapped);
+  }
+  return out;
 }

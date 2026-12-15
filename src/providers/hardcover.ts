@@ -410,6 +410,89 @@ export function fetchHardcoverBook(
   return node ? mapHardcoverBook(node, kind) : null;
 }
 
+// The books of one Hardcover author (hardcover.app/authors/<slug>), most-read
+// first. One query; the slug is passed as a GraphQL variable.
+export function fetchHardcoverAuthorBooks(
+  kind: "books" | "audiobooks",
+  slug: string,
+  settings: PluginSettings,
+  limit = 24,
+): NormalizedEntry[] {
+  if (!settings.hardcoverToken || !/^[a-z0-9][a-z0-9-]{0,200}$/.test(slug)) return [];
+  const audioFilter = kind === "audiobooks" ? ", audio_seconds: { _gt: 600 }" : "";
+  const gql = `
+    query AuthorBooks($slug: String!, $limit: Int!) {
+      books(
+        where: { contributions: { author: { slug: { _eq: $slug } } }${audioFilter} }
+        order_by: { users_count: desc_nulls_last }
+        limit: $limit
+      ) {
+        ${BOOK_FIELDS_SAFE}
+      }
+    }
+  `;
+  const data = runHardcoverQuery<{ books?: HardcoverBookNode[] }>(
+    gql,
+    { slug, limit },
+    settings,
+    `hc:author:${kind}:${slug}:${limit}`,
+    6 * 3600,
+  );
+  const out: NormalizedEntry[] = [];
+  for (const node of data?.books || []) {
+    const mapped = mapHardcoverBook(node, kind);
+    if (mapped) out.push(mapped);
+  }
+  return out;
+}
+
+// The books of one Hardcover series (hardcover.app/series/<slug>) in series
+// order, each carrying that series and its position.
+export function fetchHardcoverSeriesBooks(
+  kind: "books" | "audiobooks",
+  slug: string,
+  settings: PluginSettings,
+  limit = 30,
+): { name?: string; entries: NormalizedEntry[] } {
+  if (!settings.hardcoverToken || !/^[a-z0-9][a-z0-9-]{0,200}$/.test(slug)) return { entries: [] };
+  const gql = `
+    query SeriesBooks($slug: String!, $limit: Int!) {
+      series(where: { slug: { _eq: $slug } }, limit: 1) {
+        name
+        book_series(order_by: { position: asc_nulls_last }, limit: $limit) {
+          position
+          book {
+            ${BOOK_FIELDS_SAFE}
+            audio_seconds
+          }
+        }
+      }
+    }
+  `;
+  const data = runHardcoverQuery<{
+    series?: Array<{
+      name?: string;
+      book_series?: Array<{ position?: number | string | null; book?: HardcoverBookNode | null }>;
+    }>;
+  }>(gql, { slug, limit }, settings, `hc:series:${slug}:${limit}`, 6 * 3600);
+  const series = data?.series?.[0];
+  const name = series?.name?.trim() || undefined;
+  const out: NormalizedEntry[] = [];
+  const seen = new Set<string>();
+  for (const link of series?.book_series || []) {
+    if (!link.book) continue;
+    const mapped = mapHardcoverBook(
+      { ...link.book, book_series: [{ position: link.position, series: { name } }] },
+      kind,
+    );
+    if (!mapped || seen.has(mapped.sourceId)) continue;
+    if (kind === "audiobooks" && !(mapped.durationSec && mapped.durationSec > 0)) continue;
+    seen.add(mapped.sourceId);
+    out.push(mapped);
+  }
+  return { name, entries: out };
+}
+
 export function testHardcoverConnection(settings: PluginSettings): { ok: boolean; note: string } {
   if (!settings.hardcoverToken) {
     return { ok: false, note: "Optional token not configured" };

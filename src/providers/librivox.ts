@@ -276,7 +276,12 @@ function queryLibriVox(
   settings: PluginSettings,
   cacheKey: string,
   curatedTags: string[] = [],
-  opts?: { fetchSizes?: boolean; sizeBudgetMs?: number; maxSized?: number },
+  opts?: {
+    fetchSizes?: boolean;
+    sizeBudgetMs?: number;
+    maxSized?: number;
+    keep?: (book: LibriVoxBook) => boolean;
+  },
 ): NormalizedEntry[] {
   const qs = encodeQuery({
     format: "json",
@@ -299,6 +304,7 @@ function queryLibriVox(
 
   const out: NormalizedEntry[] = [];
   for (const book of data.books) {
+    if (opts?.keep && !opts.keep(book)) continue;
     if (
       settings.language === "en" &&
       book.language &&
@@ -436,4 +442,33 @@ export function fetchLibriVoxBySlug(slug: string, settings: PluginSettings): Nor
   });
   if (!hit?.id) return null;
   return fetchLibriVoxById(`lv-${hit.id}`, settings);
+}
+
+// The recordings of one LibriVox author (librivox.org/author/<id>), newest
+// first. The API filters by last name only, so the author record gives the
+// last name and the results keep the projects credited to that author id.
+export function fetchLibriVoxByAuthorId(
+  authorId: string,
+  settings: PluginSettings,
+  limit = 24,
+): NormalizedEntry[] {
+  if (!settings.enableLibriVox || !/^\d{1,9}$/.test(authorId)) return [];
+  const author = fetchJson<{ authors?: Array<{ id?: string | number; last_name?: string }> }>(
+    `https://librivox.org/api/feed/authors?${encodeQuery({ id: authorId, format: "json" })}`,
+    { provider: "librivox", settings, cacheKey: `lv:author:${authorId}`, cacheTtlSec: 7 * 24 * 3600 },
+  );
+  const lastName = author?.authors?.find((a) => String(a.id) === authorId)?.last_name?.trim();
+  if (!lastName) return [];
+  return queryLibriVox(
+    { author: `^${lastName}`, sort_order: "desc", limit: 40 },
+    settings,
+    `lv:author-books:${authorId}`,
+    [],
+    {
+      fetchSizes: true,
+      sizeBudgetMs: 1200,
+      maxSized: 3,
+      keep: (book) => (book.authors || []).some((a) => String(a.id) === authorId),
+    },
+  ).slice(0, limit);
 }
