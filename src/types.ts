@@ -13,6 +13,7 @@ export interface EtherHttpResponse {
   status: number;
   headers?: Record<string, string>;
   body: string;
+  bodyBase64?: string;
 }
 
 export interface ReleaseFile {
@@ -90,6 +91,9 @@ export interface EtherHost {
   };
   http: {
     fetch: (req: EtherHttpRequest) => EtherHttpResponse;
+  };
+  cache: {
+    put: (library: string, name: string, data: { bodyBase64: string }) => { ref: string };
   };
   sources: {
     resolve: (q: SourceQuery) => { candidates: SourceCandidate[] };

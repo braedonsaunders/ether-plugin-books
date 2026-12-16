@@ -11,6 +11,12 @@ import {
   resetCatalogCachesForUpgrade,
 } from "./curated.ts";
 import { matchKindCandidates, resolveKindItem, runPrepareJob } from "./resolver.ts";
+import { clearSourceSessions } from "./sources/connection.ts";
+import {
+  activeSnapshots, advanceSourceJob, feedVersion, libraryOptions, remoteDeletes,
+  remoteId, remotePage, remoteRow, resolveRemote, sourceType,
+} from "./sources/index.ts";
+import { bookSourceView } from "./sources/views.ts";
 import { rethrowIfHostFault } from "./text.ts";
 import type {
   KindBrowseRequest,
@@ -115,6 +121,23 @@ function parseKindRoute(
   return { kind, action: parts[1] };
 }
 
+type SourcePhase = "ready" | "items" | "deletes";
+
+function sourceCursor(version: string, base: string, phase: SourcePhase = "ready", offset = ""): string {
+  return ["sources", version, phase, encodeURIComponent(offset), encodeURIComponent(base)].join(":");
+}
+
+function parseSourceCursor(cursor: string): { version: string; base: string; phase: SourcePhase; offset: string } {
+  const [, version, phase, offset, base] = cursor.split(":");
+  if (!cursor.startsWith("sources:") || !version || !base && base !== "") {
+    return { version: "", base: cursor, phase: "items", offset: "" };
+  }
+  return {
+    version, phase: phase === "ready" || phase === "deletes" ? phase : "items",
+    base: decodeURIComponent(base), offset: decodeURIComponent(offset || ""),
+  };
+}
+
 export function handle(req: PluginRequest): PluginResponse {
   try {
     const path = req.path || "/";
@@ -132,12 +155,32 @@ export function handle(req: PluginRequest): PluginResponse {
 
     if (path === "/ether/configure") {
       clearMetadataCache();
+      clearSourceSessions();
       return jsonResp(200, { ok: true });
     }
 
     if (path === "/ether/test") {
       const result = runCatalogConnectivityTest(settings);
       return jsonResp(result.ok ? 200 : 502, result);
+    }
+
+    const optionsField = /^\/ether\/options\/(.+)_libraries$/.exec(path);
+    if (optionsField) {
+      const type = sourceType(optionsField[1]);
+      if (type) return jsonResp(200, { options: libraryOptions(type) });
+    }
+    const sourceView = /^\/ether\/view\/source-([a-z]+)$/.exec(path);
+    if (sourceView) {
+      const type = sourceType(sourceView[1]);
+      if (type) return jsonResp(200, bookSourceView(type));
+    }
+    const sourceJob = /^\/ether\/job\/source-([a-z]+)$/.exec(path);
+    if (sourceJob) {
+      const type = sourceType(sourceJob[1]);
+      if (type) {
+        const { continuation } = parseBody<{ continuation?: Parameters<typeof advanceSourceJob>[1] }>(req);
+        return jsonResp(200, advanceSourceJob(type, continuation));
+      }
     }
 
     // Console UI status page & actions
@@ -173,14 +216,58 @@ export function handle(req: PluginRequest): PluginResponse {
       if (body.parentId) {
         return jsonResp(200, { items: [] });
       }
+      if (body.cursor?.startsWith("remote:")) {
+        const limit = Math.max(1, Math.min(body.limit || 50, 200));
+        const page = remotePage(kind, body.cursor.slice(7), limit);
+        return jsonResp(200, {
+          ...page, nextCursor: page.nextCursor ? "remote:" + page.nextCursor : undefined,
+        });
+      }
       const catalog = buildCatalogItems(kind, settings);
-      return jsonResp(200, paginateItems(catalog, body.cursor, body.limit));
+      const page = paginateItems(catalog, body.cursor, body.limit);
+      if (!page.nextCursor && activeSnapshots().length) {
+        page.nextCursor = "remote:0:0:0";
+        delete page.total;
+      }
+      return jsonResp(200, page);
     }
 
     if (action === "changes") {
       const body = parseBody<{ cursor?: string; limit?: number }>(req);
       const limit = Math.max(1, Math.min(body.limit && body.limit > 0 ? body.limit : 100, 250));
-      const cursor = (body.cursor || "").trim();
+      let cursor = (body.cursor || "").trim();
+      let imported: string | undefined;
+      const wrap = (response: KindChangePage) => {
+        if (imported !== undefined) response.nextCursor = sourceCursor(imported, response.nextCursor || "");
+        return jsonResp(200, response);
+      };
+      if (cursor.startsWith("sources:") || activeSnapshots().length) {
+        const state = parseSourceCursor(cursor);
+        const version = feedVersion();
+        imported = version;
+        cursor = state.base;
+        if (!body.cursor) {
+          return wrap({ upserts: [], deletes: [], nextCursor: CHANGES_REV + ":" + nowSec(), complete: true });
+        }
+        if (state.version !== version || state.phase !== "ready") {
+          const phase = state.version === version ? state.phase : "items";
+          const offset = state.version === version ? state.offset : "";
+          if (phase === "items") {
+            const page = remotePage(kind, offset, limit);
+            return jsonResp(200, {
+              upserts: page.items,
+              nextCursor: sourceCursor(version, cursor, page.nextCursor ? "items" : "deletes", page.nextCursor),
+              complete: false,
+            } satisfies KindChangePage);
+          }
+          const page = remoteDeletes(kind, offset);
+          return jsonResp(200, {
+            deletes: page.deletes,
+            nextCursor: sourceCursor(version, cursor, page.nextCursor ? "deletes" : "ready", page.nextCursor),
+            complete: !page.nextCursor,
+          } satisfies KindChangePage);
+        }
+      }
 
       // Cursor format: "sync:<unixTs>:<offset>" or "<CHANGES_REV>:<unixTs>" (steady-state token).
       // Any cursor from an earlier revision (e.g. after an in-place plugin upgrade) or older
@@ -196,7 +283,7 @@ export function handle(req: PluginRequest): PluginResponse {
             nextCursor: cursor,
             complete: true,
           };
-          return jsonResp(200, resp);
+          return wrap(resp);
         }
         if (!isCurrentRev) {
           resetCatalogCachesForUpgrade();
@@ -231,7 +318,7 @@ export function handle(req: PluginRequest): PluginResponse {
           nextCursor: done ? `${revPrefix}${ts}` : `sync:${ts}:${slice.length}`,
           complete: done,
         };
-        return jsonResp(200, resp);
+        return wrap(resp);
       }
 
       if (cursor.startsWith("sync:")) {
@@ -268,7 +355,7 @@ export function handle(req: PluginRequest): PluginResponse {
           nextCursor: done ? `${revPrefix}${ts}` : `sync:${ts}:${nextOffset}`,
           complete: done,
         };
-        return jsonResp(200, resp);
+        return wrap(resp);
       }
 
       // Initial changes probe right after full browse walk: anchor cursor cleanly
@@ -278,7 +365,7 @@ export function handle(req: PluginRequest): PluginResponse {
         nextCursor: `${revPrefix}${nowSec()}`,
         complete: true,
       };
-      return jsonResp(200, resp);
+      return wrap(resp);
     }
 
     if (action === "search") {
@@ -299,7 +386,7 @@ export function handle(req: PluginRequest): PluginResponse {
     }
 
     if (action === "item" && itemId) {
-      const detail = getItemDetail(kind, itemId, settings);
+      const detail = remoteId(itemId) ? remoteRow(itemId, kind)?.row.item : getItemDetail(kind, itemId, settings);
       if (!detail) {
         return errorResp(404, "not_found", `Item ${itemId} not found`);
       }
@@ -308,7 +395,7 @@ export function handle(req: PluginRequest): PluginResponse {
 
     if (action === "resolve") {
       const body = parseBody<KindResolveRequest>(req);
-      const res = resolveKindItem(body, settings);
+      const res = body.item?.id && remoteId(body.item.id) ? resolveRemote(body, kind) : resolveKindItem(body, settings);
       return jsonResp(200, res);
     }
 

@@ -637,7 +637,7 @@ export function reconcileStoredCatalog(
       break;
     }
     if (!page || !Array.isArray(page.items) || page.items.length === 0) break;
-    stored.push(...page.items);
+    stored.push(...page.items.filter((item) => !/^remote-(kavita|audiobookshelf|opds)-/.test(item.id)));
     if (!page.nextCursor || page.nextCursor === cursor) break;
     cursor = page.nextCursor;
   }

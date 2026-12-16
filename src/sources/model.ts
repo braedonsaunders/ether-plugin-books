@@ -1,6 +1,8 @@
 import type { ItemHints, KindItem } from "../types.ts";
 import type { Connection, RemoteFile } from "./connection.ts";
 
+export const sourceLabels = { kavita: "Kavita", audiobookshelf: "Audiobookshelf", opds: "OPDS" } as const;
+
 export type BookKind = "books" | "audiobooks";
 
 export interface ReadingProgress {
@@ -87,7 +89,8 @@ export function itemFor(
 ): KindItem {
   const authors = names(publication.authors);
   const narrators = names(publication.narrators);
-  const format = files[0].name.split(".").pop()?.toLowerCase() || "";
+  const extension = /\.([a-z0-9]+)$/i.exec(files[0].name)?.[1]?.toLowerCase();
+  const format = extension && mediaType(files[0].name) === files[0].mime ? extension.toUpperCase() : Object.entries(byExtension).find(([, mime]) => mime === files[0].mime)?.[0].toUpperCase() || "";
   const sourceId = hash(conn.address + "\n" + library + "\n" + publication.id);
   const hints: ItemHints = {
     kind,
@@ -97,13 +100,15 @@ export function itemFor(
     authors,
     ...(narrators.length ? { narrators } : {}),
     ...(files.length > 1 ? {
-      parts: files.map(({ name, mime, size, durationSec }) => ({ name, mime, size, durationSec })),
+      parts: files.map(({ name, mime, size, durationSec }) => ({ name: short(name, 80), mime, size, durationSec })),
     } : {}),
-    ...(kind === "audiobooks" ? { chapters: publication.chapters?.slice(0, 200) } : {}),
+    ...(kind === "audiobooks" ? { chapters: publication.chapters?.slice(0, 100).map((chapter) => ({
+      title: short(chapter.title, 80), start: chapter.start, end: chapter.end,
+    })) } : {}),
     importedProgress: publication.progress,
   };
   const item: KindItem = {
-    id: "remote-" + conn.type + "-" + sourceId,
+    id: "remote-" + conn.type + "-" + kind + "-" + sourceId,
     level: kind === "books" ? "book" : "audiobook",
     title: publication.title,
     summary: publication.summary,
@@ -120,7 +125,7 @@ export function itemFor(
       series: publication.series,
       series_number: publication.seriesNumber,
       format,
-      source: conn.type,
+      source: sourceLabels[conn.type],
       publisher: publication.publisher,
       language: publication.language,
       isbn: publication.isbn,
