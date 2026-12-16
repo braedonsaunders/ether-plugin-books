@@ -12,6 +12,7 @@
     "capabilities": ["catalog_provider", "kind_resolver", "matcher", "ui"],
     "permissions": {
       "network": [
+        "operator",
         "api.hardcover.app",
         "assets.hardcover.app",
         "openlibrary.org",
@@ -26,7 +27,17 @@
         "www.gutenberg.org"
       ],
       "sources": "search",
-      "secrets": ["hardcover_token"]
+      "secrets": [
+        "hardcover_token",
+        "kavita_key",
+        "kavita_username",
+        "kavita_password",
+        "audiobookshelf_token",
+        "opds_username",
+        "opds_password",
+        "kavita_session",
+        "opds_basic"
+      ]
     },
     "runtime": {
       "kind": "hosted",
@@ -48,6 +59,21 @@
           "key": "status",
           "label": "$t:page.status.label",
           "route": "/ether/view/status"
+        },
+        {
+          "key": "source-kavita",
+          "label": "$t:sources.kavita",
+          "route": "/ether/view/source-kavita"
+        },
+        {
+          "key": "source-audiobookshelf",
+          "label": "$t:sources.audiobookshelf",
+          "route": "/ether/view/source-audiobookshelf"
+        },
+        {
+          "key": "source-opds",
+          "label": "$t:sources.opds",
+          "route": "/ether/view/source-opds"
         }
       ],
       "mediaKinds": [
@@ -305,14 +331,27 @@
               "type": "enum",
               "label": "$t:field.format",
               "indexed": true,
-              "enum": ["EPUB", "PDF", "CBZ"]
+              "enum": [
+                "EPUB",
+                "PDF",
+                "CBZ",
+                "CBR"
+              ]
             },
             {
               "key": "source",
               "type": "enum",
               "label": "$t:field.source",
               "indexed": true,
-              "enum": ["Hardcover", "Open Library", "Standard Ebooks", "Project Gutenberg"]
+              "enum": [
+                "Hardcover",
+                "Open Library",
+                "Standard Ebooks",
+                "Project Gutenberg",
+                "Kavita",
+                "Audiobookshelf",
+                "OPDS"
+              ]
             },
             { "key": "publisher", "type": "string", "label": "$t:field.publisher" },
             { "key": "isbn", "type": "string", "label": "$t:field.isbn", "indexed": true },
@@ -616,14 +655,31 @@
               "type": "enum",
               "label": "$t:field.format",
               "indexed": true,
-              "enum": ["M4B", "MP3"]
+              "enum": [
+                "M4B",
+                "MP3",
+                "M4A",
+                "AAC",
+                "FLAC",
+                "OGG",
+                "OPUS",
+                "WAV"
+              ]
             },
             {
               "key": "source",
               "type": "enum",
               "label": "$t:field.source",
               "indexed": true,
-              "enum": ["Hardcover", "Audible", "LibriVox", "Open Library"]
+              "enum": [
+                "Hardcover",
+                "Audible",
+                "LibriVox",
+                "Open Library",
+                "Kavita",
+                "Audiobookshelf",
+                "OPDS"
+              ]
             },
             { "key": "publisher", "type": "string", "label": "$t:field.publisher" },
             { "key": "asin", "type": "string", "label": "$t:field.asin", "indexed": true },

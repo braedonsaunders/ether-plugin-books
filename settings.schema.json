@@ -53,8 +53,14 @@
           "hint": "$t:settings.language.help",
           "default": "en",
           "options": [
-            { "value": "en", "label": "$t:settings.language.en" },
-            { "value": "any", "label": "$t:settings.language.any" }
+            {
+              "value": "en",
+              "label": "$t:settings.language.en"
+            },
+            {
+              "value": "any",
+              "label": "$t:settings.language.any"
+            }
           ]
         },
         {
@@ -64,9 +70,18 @@
           "hint": "$t:settings.catalog_size.help",
           "default": "standard",
           "options": [
-            { "value": "compact", "label": "$t:settings.catalog_size.compact" },
-            { "value": "standard", "label": "$t:settings.catalog_size.standard" },
-            { "value": "large", "label": "$t:settings.catalog_size.large" }
+            {
+              "value": "compact",
+              "label": "$t:settings.catalog_size.compact"
+            },
+            {
+              "value": "standard",
+              "label": "$t:settings.catalog_size.standard"
+            },
+            {
+              "value": "large",
+              "label": "$t:settings.catalog_size.large"
+            }
           ]
         }
       ]
@@ -110,6 +125,91 @@
           "label": "$t:settings.contact_email.label",
           "hint": "$t:settings.contact_email.help",
           "default": ""
+        }
+      ]
+    },
+    {
+      "key": "source_kavita",
+      "kind": "group",
+      "label": "$t:sources.kavita",
+      "fields": [
+        {
+          "key": "kavita_address",
+          "kind": "url",
+          "label": "$t:sources.address"
+        },
+        {
+          "key": "kavita_key",
+          "kind": "secret",
+          "label": "$t:sources.key",
+          "hint": "$t:sources.kavita_sign_in"
+        },
+        {
+          "key": "kavita_username",
+          "kind": "secret",
+          "label": "$t:sources.username"
+        },
+        {
+          "key": "kavita_password",
+          "kind": "secret",
+          "label": "$t:sources.password"
+        },
+        {
+          "key": "kavita_libraries",
+          "kind": "multiSelect",
+          "label": "$t:sources.libraries",
+          "hint": "$t:sources.find_libraries"
+        }
+      ]
+    },
+    {
+      "key": "source_audiobookshelf",
+      "kind": "group",
+      "label": "$t:sources.audiobookshelf",
+      "fields": [
+        {
+          "key": "audiobookshelf_address",
+          "kind": "url",
+          "label": "$t:sources.address"
+        },
+        {
+          "key": "audiobookshelf_token",
+          "kind": "secret",
+          "label": "$t:sources.token"
+        },
+        {
+          "key": "audiobookshelf_libraries",
+          "kind": "multiSelect",
+          "label": "$t:sources.libraries",
+          "hint": "$t:sources.find_libraries"
+        }
+      ]
+    },
+    {
+      "key": "source_opds",
+      "kind": "group",
+      "label": "$t:sources.opds",
+      "fields": [
+        {
+          "key": "opds_address",
+          "kind": "url",
+          "label": "$t:sources.feed"
+        },
+        {
+          "key": "opds_username",
+          "kind": "secret",
+          "label": "$t:sources.username"
+        },
+        {
+          "key": "opds_password",
+          "kind": "secret",
+          "label": "$t:sources.password"
+        },
+        {
+          "key": "opds_libraries",
+          "kind": "multiSelect",
+          "label": "$t:sources.libraries",
+          "hint": "$t:sources.find_libraries"
         }
       ]
     }
