@@ -391,7 +391,7 @@
           "sync": {
             "mode": "pull",
             "refresh": "6h",
-            "openJob": "refresh-book-sources"
+            "onOpen": { "job": "refresh-book-sources" }
           },
           "match": {
             "thresholdDefault": 0.65
@@ -723,7 +723,7 @@
           "sync": {
             "mode": "pull",
             "refresh": "6h",
-            "openJob": "refresh-book-sources"
+            "onOpen": { "job": "refresh-book-sources" }
           },
           "match": {
             "thresholdDefault": 0.65
