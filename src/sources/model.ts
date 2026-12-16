@@ -90,7 +90,9 @@ export function itemFor(
   const authors = names(publication.authors);
   const narrators = names(publication.narrators);
   const extension = /\.([a-z0-9]+)$/i.exec(files[0].name)?.[1]?.toLowerCase();
-  const format = extension && mediaType(files[0].name) === files[0].mime ? extension.toUpperCase() : Object.entries(byExtension).find(([, mime]) => mime === files[0].mime)?.[0].toUpperCase() || "";
+  const knownExtension = extension && Object.prototype.hasOwnProperty.call(byExtension, extension) && byExtension[extension] === files[0].mime;
+  const format = knownExtension ? extension.toUpperCase()
+    : Object.entries(byExtension).find(([, mime]) => mime === files[0].mime)?.[0].toUpperCase();
   const sourceId = hash(conn.address + "\n" + library + "\n" + publication.id);
   const hints: ItemHints = {
     kind,
@@ -107,6 +109,14 @@ export function itemFor(
     })) } : {}),
     importedProgress: publication.progress,
   };
+  while (encodeURIComponent(JSON.stringify(hints)).length > 16000 && hints.chapters?.length) {
+    hints.chapters.pop();
+  }
+  if (hints.parts && encodeURIComponent(JSON.stringify(hints)).length > 16000) {
+    hints.parts = hints.parts.map(({ mime, name, size, durationSec }, index) => ({
+      name: short(name, 24) || String(index + 1), mime, size, durationSec,
+    }));
+  }
   const item: KindItem = {
     id: "remote-" + conn.type + "-" + kind + "-" + sourceId,
     level: kind === "books" ? "book" : "audiobook",

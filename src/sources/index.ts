@@ -40,6 +40,7 @@ interface Work {
   pages: number;
   steps: number;
   ids?: (string | kavita.Series)[];
+  pending?: { chunk: number; offset: number; count: number; library: string };
   queue?: OpdsTask[];
 }
 
@@ -72,11 +73,11 @@ function keepCover(conn: Connection, url: string, kind: BookKind): string | unde
     const mime = Object.entries(image.headers || {}).find(([name]) =>
       name.toLowerCase() === "content-type")?.[1].split(";")[0].toLowerCase();
     const ext = mime === "image/jpeg" ? "jpg" : mime === "image/png" ? "png" : mime === "image/webp" ? "webp" : "";
-    if (!ext || !image.bodyBase64 || image.bodyBase64.length > 700000) return;
+    if (!ext || !image.bodyBase64 || image.bodyBase64.length > 700000) return conn.type === "opds" ? url : undefined;
     return ether.cache.put("pk-ether-books-" + kind, "cover." + ext, { bodyBase64: image.bodyBase64 }).ref;
   } catch {
     // Catalog sync can run before a library exists or while the image is unavailable.
-    return conn.type === "opds" && !ether.secret.get("opds_username") ? url : undefined;
+    return conn.type === "opds" ? url : undefined;
   }
 }
 
@@ -110,13 +111,18 @@ function recordPage(work: Work, entries: IndexedItem[]): void {
   }
 }
 
-function discovered(conn: Connection): SourceLibrary[] | undefined {
-  return read<SourceLibrary[]>("choices:" + sourceKey(conn));
+interface Choices {
+  libraries: SourceLibrary[];
+  updated: number;
+}
+
+function discovered(conn: Connection): Choices | undefined {
+  return read<Choices>("choices:" + sourceKey(conn));
 }
 
 export function libraryOptions(type: SourceType): { value: string; label: string }[] {
   const conn = connections().find((candidate) => candidate.type === type);
-  return conn ? (discovered(conn) || []).map(({ value, label }) => ({ value, label })) : [];
+  return conn ? (discovered(conn)?.libraries || []).map(({ value, label }) => ({ value, label })) : [];
 }
 
 export function sourceStatus(type: SourceType) {
@@ -126,7 +132,8 @@ export function sourceStatus(type: SourceType) {
   const error = read<number>("error:" + sourceKey(conn)) || 0;
   const choices = discovered(conn);
   const stale = !latest || latest.settings !== settingsKey(conn) || Date.now() - latest.doneAt > refreshMs;
-  const job = (!choices || conn.libraries.length && stale) && Date.now() - error > 60000
+  const discoveryDue = !choices || Date.now() - choices.updated > refreshMs;
+  const job = (discoveryDue || (conn.libraries.length > 0 && stale)) && Date.now() - error > 60000
     ? "/ether/job/source-" + type : undefined;
   return {
     state: error > (latest?.doneAt || 0) && !job ? "$t:sources.cannot_open"
@@ -209,11 +216,11 @@ export function sourceJob(type: SourceType, previous?: Work) {
       const libraries = conn.type === "kavita" ? kavita.libraries(conn)
         : conn.type === "audiobookshelf" ? abs.libraries(conn) : opds.libraries(conn);
       if (libraries.length > 200) throw new Error("The server returned too many libraries");
-      write("choices:" + key, libraries);
+      write("choices:" + key, { libraries, updated: Date.now() });
       write("error:" + key, 0);
       if (!conn.libraries.length) return { done: true };
     }
-    const libraries = (discovered(conn) || []).filter((library) => conn.libraries.includes(library.value));
+    const libraries = (discovered(conn)?.libraries || []).filter((library) => conn.libraries.includes(library.value));
     // A transient permissions change must not replace the catalogue with an empty one.
     if (libraries.length !== conn.libraries.length) throw new Error("Choose libraries again");
     const work: Work = previous || {
@@ -223,10 +230,24 @@ export function sourceJob(type: SourceType, previous?: Work) {
     if (++work.steps > maxSteps) throw new Error("This source has too many pages");
     const library = libraries[work.library];
     if (library) {
-      // Persist publications in small batches, even when one series has many chapters.
       const publications = remoteStep(conn, work, library);
       if (publications.length > catalogLimit - work.count) throw new Error("This source has too many books for one import");
-      if (publications.length) write(work.generation + ":pending", { library: library.value, publications });
+      if (publications.length) {
+        const chunks: Publication[][] = [[]];
+        let bytes = 0;
+        for (const publication of publications) {
+          const size = JSON.stringify(publication).length * 3;
+          if (size > 150000) throw new Error("A book contains too many files");
+          if (bytes + size > 150000) {
+            chunks.push([]);
+            bytes = 0;
+          }
+          chunks[chunks.length - 1].push(publication);
+          bytes += size + 1;
+        }
+        for (const [index, chunk] of chunks.entries()) write(work.generation + ":pending:" + index, chunk);
+        work.pending = { library: library.value, count: chunks.length, chunk: 0, offset: 0 };
+      }
     }
     return {
       continueInMs: 100,
@@ -243,13 +264,18 @@ export function advanceSourceJob(type: SourceType, work?: Work) {
   const conn = connections().find((candidate) => candidate.type === type);
   if (!work || !conn || work.settings !== settingsKey(conn)) return sourceJob(type, work);
   try {
-    const pendingKey = work.generation + ":pending";
-    const pending = read<{ library: string; publications: Publication[] }>(pendingKey);
-    if (pending?.publications.length) {
-      const publication = pending.publications.shift()!;
-      recordPage(work, rows(conn, [publication], pending.library));
-      if (pending.publications.length) write(pendingKey, pending);
-      else ether.kv.delete(prefix + pendingKey);
+    if (work.pending) {
+      const pending = work.pending;
+      const key = work.generation + ":pending:" + pending.chunk;
+      const chunk = read<Publication[]>(key);
+      if (!chunk?.[pending.offset]) throw new Error("The import was interrupted");
+      recordPage(work, rows(conn, [chunk[pending.offset++]], pending.library));
+      if (pending.offset === chunk.length) {
+        ether.kv.delete(prefix + key);
+        pending.chunk++;
+        pending.offset = 0;
+        if (pending.chunk === pending.count) work.pending = undefined;
+      }
       return { continueInMs: 100, continuation: work, progress: String(work.count) };
     }
     if (work.library >= conn.libraries.length) {

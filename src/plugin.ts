@@ -129,7 +129,7 @@ function sourceCursor(version: string, base: string, phase: SourcePhase = "ready
 
 function parseSourceCursor(cursor: string): { version: string; base: string; phase: SourcePhase; offset: string } {
   const [, version, phase, offset, base] = cursor.split(":");
-  if (!cursor.startsWith("sources:") || !version || !base && base !== "") {
+  if (!cursor.startsWith("sources:") || !version || base === undefined) {
     return { version: "", base: cursor, phase: "items", offset: "" };
   }
   return {

@@ -44,8 +44,8 @@ export function detail(conn: Connection, series: Series): Publication[] {
     const chapterName = short(chapter.titleName || chapter.title || chapter.range);
     const seriesName = short(series.name);
     if (!seriesName) return [];
-    const title = chapterName && chapterName !== seriesName && chapterName !== "0"
-      ? seriesName + " · " + chapterName : seriesName;
+    const title = short(chapterName && chapterName !== seriesName && chapterName !== "0"
+      ? seriesName + " · " + chapterName : seriesName);
     const originalName = chapter.files?.length === 1 ? chapter.files[0].filePath?.split(/[\\/]/).pop() || "" : "";
     const mime = series.format === 4 ? "application/pdf"
       : series.format === 3 ? "application/epub+zip"

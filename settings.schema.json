@@ -53,14 +53,8 @@
           "hint": "$t:settings.language.help",
           "default": "en",
           "options": [
-            {
-              "value": "en",
-              "label": "$t:settings.language.en"
-            },
-            {
-              "value": "any",
-              "label": "$t:settings.language.any"
-            }
+            { "value": "en", "label": "$t:settings.language.en" },
+            { "value": "any", "label": "$t:settings.language.any" }
           ]
         },
         {
@@ -70,18 +64,9 @@
           "hint": "$t:settings.catalog_size.help",
           "default": "standard",
           "options": [
-            {
-              "value": "compact",
-              "label": "$t:settings.catalog_size.compact"
-            },
-            {
-              "value": "standard",
-              "label": "$t:settings.catalog_size.standard"
-            },
-            {
-              "value": "large",
-              "label": "$t:settings.catalog_size.large"
-            }
+            { "value": "compact", "label": "$t:settings.catalog_size.compact" },
+            { "value": "standard", "label": "$t:settings.catalog_size.standard" },
+            { "value": "large", "label": "$t:settings.catalog_size.large" }
           ]
         }
       ]

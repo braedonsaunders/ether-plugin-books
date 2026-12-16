@@ -191,7 +191,10 @@ export interface OpdsPage extends SourcePage {
 export function page(conn: Connection, url: string, group?: number): OpdsPage {
   const root = readFeed(conn, url);
   const feed = (group === undefined ? root : root.groups?.[group]) || {};
-  const entries = feed.metadata && feed.readingOrder ? [feed] : (feed.publications || []);
+  const entries = feed.metadata && feed.readingOrder ? [feed] : [
+    ...(feed.publications || []),
+    ...(group === undefined ? (feed.groups || []).flatMap((section) => section.publications || []) : []),
+  ];
   const sections = [...(feed.navigation || []), ...(feed.groups || []).flatMap((g) => g.navigation || [])]
     .flatMap((link) => catalogURL(conn, url, link.href) || []);
   const manifests = entries.flatMap((entry) => (entry.links || [])

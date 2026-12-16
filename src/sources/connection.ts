@@ -20,9 +20,9 @@ export function connections(): Connection[] {
   return sourceTypes.flatMap((type) => {
     const raw = settings[type + "_address"];
     if (typeof raw !== "string") return [];
-    const address = raw.trim().replace(/\/+$/, "");
+    const address = type === "opds" ? raw.trim() : raw.trim().replace(/\/+$/, "");
     const origin = originOf(address);
-    if (!origin || !safeURL(address) || address.includes("?")) return [];
+    if (!origin || !safeURL(address) || type !== "opds" && address.includes("?")) return [];
     const selected = settings[type + "_libraries"];
     return [{
       type,
@@ -40,8 +40,16 @@ function originOf(url: string): string {
 }
 
 function safeURL(url: string): boolean {
-  return url.length <= 2048 && !/[\s\\#{}<>]/.test(url) &&
-    !/[?&][^=&]*(?:token|auth|key|pass|secret|signature|credential|session)[^=&]*=/i.test(url);
+  if (url.length > 2048 || /[\s\\#{}<>]/.test(url)) return false;
+  try {
+    const path = decodeURIComponent(url.split("?")[0]);
+    if (/\/api\/opds\/[^/]+(?:\/|$)/i.test(path)) return false;
+    const query = url.slice(url.indexOf("?") + 1);
+    return !url.includes("?") || query.split("&").every((part) =>
+      !/(?:token|auth|key|pass|secret|signature|credential|session)/i.test(decodeURIComponent(part.split("=")[0])));
+  } catch {
+    return false;
+  }
 }
 
 // QuickJS has no browser URL API. Catalog links may be relative to the
@@ -64,7 +72,12 @@ export function catalogURL(conn: Connection, base: string, href: unknown): strin
 }
 
 function secret(name: string): string {
-  return ether.secret.get(name) || "";
+  try {
+    return ether.secret.get(name) || "";
+  } catch (error) {
+    if ((error as { code?: string }).code === "unavailable" || /secret .* is not saved/.test(String(error))) return "";
+    throw error;
+  }
 }
 
 function base64(text: string): string {
@@ -122,9 +135,7 @@ function authorization(conn: Connection, forPlayback = false): Authorization | u
 }
 
 export function clearSourceSessions(): void {
-  for (const name of [sessionName, opdsBasicName]) {
-    if (secret(name)) ether.secret.delete(name);
-  }
+  for (const name of [sessionName, opdsBasicName]) ether.secret.delete(name);
 }
 
 function request(url: string, headers: Record<string, string>, body?: unknown): EtherHttpResponse {
