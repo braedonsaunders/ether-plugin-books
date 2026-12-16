@@ -151,7 +151,9 @@ export interface BookDirectSource {
 
 export interface ItemHints {
   kind: "books" | "audiobooks";
-  source: BookSource | AudiobookSource;
+  source: BookSource | AudiobookSource | import("./sources/connection.ts").SourceType;
+  chapters?: { title: string; start: number; end: number }[];
+  importedProgress?: import("./sources/model.ts").ReadingProgress;
   sourceId: string;
   title: string;
   authors: string[];
