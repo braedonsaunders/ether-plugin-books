@@ -117,6 +117,7 @@
   "sources.audiobookshelf": "Audiobookshelf",
   "sources.opds": "OPDS",
   "sources.address": "Server address",
+  "sources.address_without_sign_in": "Enter the address and put sign-in details in the sign-in fields.",
   "sources.feed": "Feed address",
   "sources.key": "API key",
   "sources.username": "Username",

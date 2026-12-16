@@ -20,9 +20,9 @@ export function connections(): Connection[] {
   return sourceTypes.flatMap((type) => {
     const raw = settings[type + "_address"];
     if (typeof raw !== "string") return [];
-    const address = type === "opds" ? raw.trim() : raw.trim().replace(/\/+$/, "");
+    const address = sourceAddress(type, raw);
+    if (!address) return [];
     const origin = originOf(address);
-    if (!origin || !safeURL(address) || type !== "opds" && address.includes("?")) return [];
     const selected = settings[type + "_libraries"];
     return [{
       type,
@@ -33,6 +33,24 @@ export function connections(): Connection[] {
         : [],
     }];
   });
+}
+
+function sourceAddress(type: SourceType, input: string): string {
+  const address = type === "opds" ? input.trim() : input.trim().replace(/\/+$/, "");
+  if (!originOf(address) || !safeURL(address) || (type !== "opds" && address.includes("?"))) return "";
+  return address;
+}
+
+export function validateSourceAddresses(settings: Record<string, unknown>): Record<string, string> {
+  const errors: Record<string, string> = {};
+  for (const type of sourceTypes) {
+    const key = type + "_address";
+    const address = settings[key];
+    if (typeof address === "string" && address.trim() && !sourceAddress(type, address)) {
+      errors[key] = "$t:sources.address_without_sign_in";
+    }
+  }
+  return errors;
 }
 
 function originOf(url: string): string {
@@ -135,7 +153,13 @@ function authorization(conn: Connection, forPlayback = false): Authorization | u
 }
 
 export function clearSourceSessions(): void {
-  for (const name of [sessionName, opdsBasicName]) ether.secret.delete(name);
+  for (const name of [sessionName, opdsBasicName]) {
+    try {
+      ether.secret.delete?.(name);
+    } catch {
+      // A disabled secrets permission already prevents using this session.
+    }
+  }
 }
 
 function request(url: string, headers: Record<string, string>, body?: unknown): EtherHttpResponse {

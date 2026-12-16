@@ -11,7 +11,7 @@ import {
   resetCatalogCachesForUpgrade,
 } from "./curated.ts";
 import { matchKindCandidates, resolveKindItem, runPrepareJob } from "./resolver.ts";
-import { clearSourceSessions } from "./sources/connection.ts";
+import { clearSourceSessions, validateSourceAddresses } from "./sources/connection.ts";
 import {
   activeSnapshots, refreshSources, feedVersion, libraryOptions, remoteDeletes,
   remoteId, remotePage, remoteRow, resolveRemote, sourceType,
@@ -154,6 +154,8 @@ export function handle(req: PluginRequest): PluginResponse {
     }
 
     if (path === "/ether/configure") {
+      const errors = validateSourceAddresses(parseBody<Record<string, unknown>>(req));
+      if (Object.keys(errors).length) return jsonResp(200, { errors });
       clearMetadataCache();
       clearSourceSessions();
       return jsonResp(200, { ok: true });
