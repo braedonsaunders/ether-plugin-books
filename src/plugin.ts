@@ -13,7 +13,7 @@ import {
 import { matchKindCandidates, resolveKindItem, runPrepareJob } from "./resolver.ts";
 import { clearSourceSessions } from "./sources/connection.ts";
 import {
-  activeSnapshots, advanceSourceJob, feedVersion, libraryOptions, remoteDeletes,
+  activeSnapshots, refreshSources, feedVersion, libraryOptions, remoteDeletes,
   remoteId, remotePage, remoteRow, resolveRemote, sourceType,
 } from "./sources/index.ts";
 import { bookSourceView } from "./sources/views.ts";
@@ -174,13 +174,9 @@ export function handle(req: PluginRequest): PluginResponse {
       const type = sourceType(sourceView[1]);
       if (type) return jsonResp(200, bookSourceView(type));
     }
-    const sourceJob = /^\/ether\/job\/source-([a-z]+)$/.exec(path);
-    if (sourceJob) {
-      const type = sourceType(sourceJob[1]);
-      if (type) {
-        const { continuation } = parseBody<{ continuation?: Parameters<typeof advanceSourceJob>[1] }>(req);
-        return jsonResp(200, advanceSourceJob(type, continuation));
-      }
+    if (path === "/ether/job/refresh-book-sources") {
+      const { continuation } = parseBody<{ continuation?: Parameters<typeof refreshSources>[0] }>(req);
+      return jsonResp(200, refreshSources(continuation));
     }
 
     // Console UI status page & actions

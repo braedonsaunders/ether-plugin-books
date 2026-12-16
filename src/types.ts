@@ -93,7 +93,7 @@ export interface EtherHost {
     fetch: (req: EtherHttpRequest) => EtherHttpResponse;
   };
   cache: {
-    put: (library: string, name: string, data: { bodyBase64: string }) => { ref: string };
+    put: (library: string, name: string, data: { bodyBase64: string }) => { blob: string };
   };
   sources: {
     resolve: (q: SourceQuery) => { candidates: SourceCandidate[] };

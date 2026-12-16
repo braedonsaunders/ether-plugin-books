@@ -74,7 +74,7 @@ function keepCover(conn: Connection, url: string, kind: BookKind): string | unde
       name.toLowerCase() === "content-type")?.[1].split(";")[0].toLowerCase();
     const ext = mime === "image/jpeg" ? "jpg" : mime === "image/png" ? "png" : mime === "image/webp" ? "webp" : "";
     if (!ext || !image.bodyBase64 || image.bodyBase64.length > 700000) return conn.type === "opds" ? url : undefined;
-    return ether.cache.put("pk-ether-books-" + kind, "cover." + ext, { bodyBase64: image.bodyBase64 }).ref;
+    return ether.cache.put("pk-ether-books-" + kind, "cover." + ext, { bodyBase64: image.bodyBase64 }).blob;
   } catch {
     // Catalog sync can run before a library exists or while the image is unavailable.
     return conn.type === "opds" ? url : undefined;
@@ -134,7 +134,7 @@ export function sourceStatus(type: SourceType) {
   const stale = !latest || latest.settings !== settingsKey(conn) || Date.now() - latest.doneAt > refreshMs;
   const discoveryDue = !choices || Date.now() - choices.updated > refreshMs;
   const job = (discoveryDue || (conn.libraries.length > 0 && stale)) && Date.now() - error > 60000
-    ? "/ether/job/source-" + type : undefined;
+    ? "/ether/job/refresh-book-sources" : undefined;
   return {
     state: error > (latest?.doneAt || 0) && !job ? "$t:sources.cannot_open"
       : !choices ? "$t:sources.finding_libraries"
@@ -197,14 +197,18 @@ function nextLibrary(work: Work): void {
   work.queue = undefined;
 }
 
-export function sourceJob(type: SourceType, previous?: Work) {
+function sourceJob(type: SourceType, previous?: Work) {
   const conn = connections().find((candidate) => candidate.type === type);
   if (!conn || previous && previous.settings !== settingsKey(conn)) return { done: true };
+  const lastError = read<number>("error:" + sourceKey(conn)) || 0;
+  if (!previous && Date.now() - lastError < 60000) return { done: true };
   const key = sourceKey(conn);
   const latest = snapshot(conn);
   try {
     if (!previous) {
-      if (latest?.settings === settingsKey(conn) && Date.now() - latest.doneAt < refreshMs) {
+      const choices = discovered(conn);
+      if (choices && Date.now() - choices.updated < refreshMs &&
+          (!conn.libraries.length || latest?.settings === settingsKey(conn) && Date.now() - latest.doneAt < refreshMs)) {
         return { done: true };
       }
       const obsolete = ether.kv.list(prefix + type + ":").filter((entry) =>
@@ -260,7 +264,7 @@ export function sourceJob(type: SourceType, previous?: Work) {
   }
 }
 
-export function advanceSourceJob(type: SourceType, work?: Work) {
+function advanceSourceJob(type: SourceType, work?: Work) {
   const conn = connections().find((candidate) => candidate.type === type);
   if (!work || !conn || work.settings !== settingsKey(conn)) return sourceJob(type, work);
   try {
@@ -377,6 +381,24 @@ export function remoteDeletes(kind: BookKind, cursor: string) {
     deletes: remote.filter((item) => !remoteRow(item.id, kind)).map((item) => item.id),
     nextCursor: remote.length === page.items.length ? page.nextCursor : undefined,
   };
+}
+
+interface RefreshCursor {
+  source: number;
+  work?: Work;
+}
+
+export function refreshSources(cursor: RefreshCursor = { source: 0 }) {
+  const type = sourceTypes[cursor.source];
+  if (!type) return { done: true };
+  const step = advanceSourceJob(type, cursor.work);
+  if (step.continueInMs) {
+    return {
+      ...step,
+      continuation: { source: cursor.source, work: step.continuation || undefined },
+    };
+  }
+  return { continueInMs: 100, continuation: { source: cursor.source + 1 } };
 }
 
 export function sourceType(value: string): SourceType | undefined {
