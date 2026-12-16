@@ -4,6 +4,8 @@ import { mediaType, names, short, type Publication } from "./model.ts";
 interface FileInfo {
   ino?: string;
   index?: number;
+  exclude?: boolean;
+  isInvalid?: boolean;
   duration?: number;
   metadata?: { filename?: string; size?: number };
 }
@@ -53,7 +55,8 @@ export function detail(conn: Connection, id: string): Publication | undefined {
   const title = short(media?.metadata?.title);
   if (!title) return;
   const files: RemoteFile[] = [];
-  const trackFiles = [...(media.audioFiles || [])].sort((a, b) => (a.index || 0) - (b.index || 0));
+  const trackFiles = (media.audioFiles || []).filter((file) => !file.exclude && !file.isInvalid)
+    .sort((a, b) => (a.index || 0) - (b.index || 0));
   for (const file of [...trackFiles, ...(media.ebookFile ? [media.ebookFile] : [])]) {
     const name = short(file.metadata?.filename);
     const mime = mediaType(name);
@@ -75,7 +78,7 @@ export function detail(conn: Connection, id: string): Publication | undefined {
     finished: userMediaProgress.isFinished,
   } : undefined;
   return {
-    id, title, files, progress,
+    id, title, files, progress, audioSequence: true,
     authors: names(meta.authors),
     narrators: names(meta.narrators),
     genres: names(meta.genres),

@@ -16,6 +16,7 @@ export interface Publication {
   id: string;
   title: string;
   files: RemoteFile[];
+  audioSequence?: boolean;
   authors?: string[];
   narrators?: string[];
   genres?: string[];
@@ -109,14 +110,15 @@ export function itemFor(
     })) } : {}),
     importedProgress: publication.progress,
   };
-  while (encodeURIComponent(JSON.stringify(hints)).length > 16000 && hints.chapters?.length) {
-    hints.chapters.pop();
-  }
-  if (hints.parts && encodeURIComponent(JSON.stringify(hints)).length > 16000) {
-    hints.parts = hints.parts.map(({ mime, name, size, durationSec }, index) => ({
-      name: short(name, 24) || String(index + 1), mime, size, durationSec,
+  const hintsBytes = () => encodeURIComponent(JSON.stringify(hints)).replace(/%[\da-f]{2}/gi, "_").length;
+  if (hints.parts && hintsBytes() > 16000) {
+    // The resolver still has the original name, MIME, size and duration for every file.
+    hints.parts = hints.parts.map(({ name, durationSec }, index) => ({
+      name: short(name, 24) || String(index + 1), durationSec,
     }));
   }
+  while (hintsBytes() > 16000 && hints.chapters?.length) hints.chapters.pop();
+  if (hintsBytes() > 16000) throw new Error("A book contains too many files");
   const item: KindItem = {
     id: "remote-" + conn.type + "-" + kind + "-" + sourceId,
     level: kind === "books" ? "book" : "audiobook",

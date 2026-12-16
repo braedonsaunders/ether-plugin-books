@@ -83,7 +83,7 @@ function keepCover(conn: Connection, url: string, kind: BookKind): string | unde
 
 function rows(conn: Connection, input: Publication[], library: string): IndexedItem[] {
   return input.flatMap((publication) => {
-    const audio = publication.files.filter((file) => file.mime.startsWith("audio/")).slice(0, 120);
+    const audio = publication.files.filter((file) => file.mime.startsWith("audio/"));
     const text = publication.files.filter((file) => !file.mime.startsWith("audio/")).slice(0, 12);
     const variants: [BookKind, RemoteFile[]][] = [["books", text], ["audiobooks", audio]];
     return variants.filter(([, files]) => files.length).map(([kind, files]) => ({
@@ -91,7 +91,7 @@ function rows(conn: Connection, input: Publication[], library: string): IndexedI
       item: itemFor(conn, {
         ...publication,
         cover: publication.cover && keepCover(conn, publication.cover, kind),
-      }, kind === "books" ? files.slice(0, 1) : files, kind, library),
+      }, kind === "audiobooks" && publication.audioSequence ? files : files.slice(0, 1), kind, library),
     }));
   });
 }
@@ -322,7 +322,7 @@ export function resolveRemote(body: KindResolveRequest, kind: BookKind): KindRes
   const hit = remoteRow(body.item.id, kind);
   if (!hit) return { sources: [] };
   const { conn, row } = hit;
-  const files = kind === "audiobooks" ? [row.files[body.partIndex ?? 0]]
+  const files = row.item.hints.parts?.length ? [row.files[body.partIndex ?? 0]]
     : body.partIndex === undefined || body.partIndex === 0 ? row.files : [];
   try {
     return {

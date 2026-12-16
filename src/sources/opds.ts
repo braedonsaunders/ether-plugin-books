@@ -161,7 +161,8 @@ function publication(conn: Connection, url: string, entry: Entry): Publication |
   const title = short(metadata?.title);
   if (!title) return;
   const links = entry.readingOrder || (entry.links || []).filter(isAcquisition);
-  const files = links.slice(0, 200).flatMap((link) => {
+  if (links.length > 200) throw new Error("A book contains too many files");
+  const files = links.flatMap((link) => {
     const target = catalogURL(conn, url, link.href);
     if (!target) return [];
     const name = short(target.split("?")[0].split("/").pop()) || title;
@@ -173,7 +174,7 @@ function publication(conn: Connection, url: string, entry: Entry): Publication |
     names(Array.isArray(values) ? values : values ? [values] : []);
   return {
     id: hash(short(metadata?.identifier) || files[0].url),
-    title, files,
+    title, files, audioSequence: Boolean(entry.readingOrder),
     authors: people(metadata?.author),
     narrators: people(metadata?.narrator),
     summary: short(metadata?.description, 4000),
