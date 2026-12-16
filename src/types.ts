@@ -85,6 +85,8 @@ export interface EtherHost {
   };
   secret: {
     get: (name: string) => string | null;
+    set: (name: string, value: string, ttlSec?: number) => void;
+    delete: (name: string) => void;
   };
   http: {
     fetch: (req: EtherHttpRequest) => EtherHttpResponse;
